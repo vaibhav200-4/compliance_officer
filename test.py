@@ -1,121 +1,90 @@
+"""One-request NVIDIA NIM connectivity diagnostic; it never runs the RAG pipeline."""
+
+from __future__ import annotations
+
+import sys
 from pathlib import Path
 
-from app.agents.orchestrator import ComplianceOrchestrator
-from app.compliance.gdpr_kb import GDPRKnowledgeBase
+import requests
+from dotenv import load_dotenv
+
+# Support direct execution (``python tests/test_nvidia_endpoint.py``) without
+# depending on the full application or its RAG integrations.
+PROJECT_ROOT = Path(__file__).resolve().parents[1]
+if str(PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(PROJECT_ROOT))
+
+from app.core.llm_endpoint_pool import LLMEndpointPool
 
 
-KB_PATH = Path(
-    "Data/new_json_gdpr.json"
-)
+def main() -> int:
+    load_dotenv()
+    print("=" * 60)
+    print("NVIDIA ENDPOINT TEST")
+    print("=" * 60)
 
+    try:
+        pool = LLMEndpointPool.from_env()
+    except ValueError as exc:
+        print(f"CONFIGURATION ERROR: {exc}")
+        return 1
 
-def main():
+    endpoints = []
+    for _ in range(pool.size):
+        endpoint = pool.next_endpoint()
+        if endpoint.provider == "nvidia":
+            endpoints.append(endpoint)
 
-    print("=" * 75)
-    print("ORCHESTRATOR TEST")
-    print("=" * 75)
+    if not endpoints:
+        print("CONFIGURATION ERROR: No NVIDIA NIM endpoint is configured.")
+        return 1
 
-    # ---------------------------------------------------------
-    # 1. Load GDPR KB
-    # ---------------------------------------------------------
+    endpoint = endpoints[0]
+    print(f"Provider: {endpoint.provider}")
+    print(f"Model: {endpoint.model}")
+    print(f"Endpoint count: {len(endpoints)}")
+    for index, configured in enumerate(endpoints, start=1):
+        print(
+            f"Endpoint {index}: {configured.provider} "
+            f"{LLMEndpointPool.mask(configured.api_key)}"
+        )
 
-    print("\n[1] Loading GDPR knowledge base...")
+    print("\nSending one test request...")
+    try:
+        response = requests.post(
+            endpoint.base_url,
+            headers={
+                "Authorization": f"Bearer {endpoint.api_key}",
+                "Content-Type": "application/json",
+            },
+            json={
+                "model": endpoint.model,
+                "temperature": 0,
+                "messages": [
+                    {
+                        "role": "user",
+                        "content": (
+                            "Return exactly this JSON and nothing else:\n"
+                            '{"status":"OK"}'
+                        ),
+                    }
+                ],
+            },
+            timeout=30,
+        )
+        print(f"HTTP status: {response.status_code}")
+        response.raise_for_status()
+        content = response.json()["choices"][0]["message"]["content"]
+        print("\nResponse:")
+        print(content)
+    except (requests.RequestException, KeyError, IndexError, TypeError, ValueError) as exc:
+        print(f"REQUEST FAILED: {type(exc).__name__}: {exc}")
+        return 1
 
-    kb = GDPRKnowledgeBase(
-        KB_PATH
-    )
-
-    print(
-        f"Articles    : {kb.article_count()}"
-    )
-
-    print(
-        f"Groups      : {kb.group_count()}"
-    )
-
-    print(
-        f"Obligations : {kb.obligation_count()}"
-    )
-
-    # ---------------------------------------------------------
-    # 2. Initialize orchestrator
-    # ---------------------------------------------------------
-
-    print(
-        "\n[2] Initializing orchestrator..."
-    )
-
-    orchestrator = ComplianceOrchestrator(
-        knowledge_base=kb,
-
-        # Start conservatively.
-        max_workers=3,
-
-        # NEW: bounded group-level concurrency inside each
-        # article. 3 articles x 2 groups = 6 concurrent LLM
-        # calls at peak. Drop to 1 if you see 429 rate-limit
-        # errors from OpenRouter on the free-tier model.
-        max_group_workers=2,
-
-        top_k=5,
-
-        min_score=None,
-
-        output_dir=Path(
-            "Data/analysis_results"
-        ),
-    )
-
-    print(
-        "Orchestrator initialized."
-    )
-
-    # ---------------------------------------------------------
-    # 3. TEST ONLY ARTICLES 1-5
-    # ---------------------------------------------------------
-
-    print(
-        "\n[3] Running Articles 1-5..."
-    )
-
-    summary = orchestrator.run(
-        start_article=1,
-        end_article=5,
-        resume=True,
-    )
-
-    # ---------------------------------------------------------
-    # 4. Summary
-    # ---------------------------------------------------------
-
-    print(
-        "\n[4] FINAL SUMMARY"
-    )
-
-    print(
-        f"Status   : "
-        f"{summary['status']}"
-    )
-
-    print(
-        f"Total    : "
-        f"{summary['total']}"
-    )
-
-    print(
-        f"Success  : "
-        f"{summary['completed']}"
-    )
-
-    print(
-        f"Failed   : "
-        f"{summary['failed']}"
-    )
-
-    print(
-        "\nORCHESTRATOR TEST COMPLETED."
-    )
+    print("\nNVIDIA ENDPOINT TEST: PASSED")
+    print("=" * 60)
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())
