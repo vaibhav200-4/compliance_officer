@@ -1,7 +1,58 @@
-.venv
+
+# Python cache
 __pycache__/
 *.py[cod]
+*$py.class
 .pytest_cache/
-data/uploads/*
-!data/uploads/.gitkeep
+.mypy_cache/
+.ruff_cache/
+
+# Virtual environments
+.venv/
+venv/
+env/
+
+# Environment variables and secrets
 .env
+.env.*
+!.env.example
+
+# Application logs
+logs/
+*.log
+
+# User uploaded documents
+/Data/uploads/*
+!/Data/uploads/.gitkeep
+
+# Generated analysis and reports
+/Data/analysis_results/
+/Data/reports/
+
+# Temporary files
+*.tmp
+*.temp
+.cache/
+temp/
+
+# Testing and coverage
+.coverage
+htmlcov/
+coverage.xml
+
+# Build artifacts
+build/
+dist/
+*.egg-info/
+
+# IDE configurations
+.vscode/
+.idea/
+
+# Frontend
+node_modules/
+.streamlit/secrets.toml
+
+# Operating system files
+.DS_Store
+Thumbs.db
