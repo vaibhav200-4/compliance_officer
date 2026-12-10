@@ -61,6 +61,7 @@ class AnalyzerAgent:
         knowledge_base: GDPRKnowledgeBase,
         *,
         group_retriever: ComplianceGroupRetriever | None = None,
+        document_id: str | None = None,
         judge: ComplianceJudge | None = None,
         top_k: int = 5,
         min_score: float | None = None,
@@ -83,6 +84,7 @@ class AnalyzerAgent:
             )
 
         self.knowledge_base = knowledge_base
+        self.document_id = document_id
 
         # Reuse the existing retrieval architecture.
         self.group_retriever = (
@@ -367,6 +369,7 @@ class AnalyzerAgent:
             group_evidence = self.group_retriever.retrieve_group(
                 article_number=article_number,
                 group_id=group.group_id,
+                document_id=self.document_id,
                 top_k=self.top_k,
                 min_score=self.min_score,
             )

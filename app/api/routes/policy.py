@@ -11,13 +11,13 @@ from pathlib import Path
 from typing import Any, Dict
 
 from fastapi import APIRouter, BackgroundTasks, File, Form, HTTPException, UploadFile, status
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse
 
 from app.agents.orchestrator import ComplianceOrchestrator
 from app.compliance.gdpr_kb import GDPRKnowledgeBase
-from app.core.config import get_settings
 from app.core.logger import get_logger
 from app.reports.generator import ComplianceReportGenerator
+from app.vectorstore.pinecone import PineconeManager
 
 logger = get_logger()
 router = APIRouter()
@@ -28,6 +28,7 @@ JOBS_LOCK = threading.Lock()
 
 UPLOAD_DIR = Path("Data/uploads")
 UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
+JOB_OUTPUT_ROOT = Path("Data/analysis_results")
 
 
 def _get_job(job_id: str) -> Dict[str, Any]:
@@ -53,6 +54,8 @@ def _run_background_analysis(
     policy_name: str,
     start_article: int,
     end_article: int | None,
+    document_id: str | None,
+    output_dir: Path,
 ) -> None:
     """
     Background worker function that executes policy ingestion (if file uploaded),
@@ -67,20 +70,28 @@ def _run_background_analysis(
 
     try:
         # 1. Optional policy ingestion
-        if file_path and file_path.exists():
+        if file_path is not None:
             logger.info(f"[{job_id}] Ingesting uploaded policy: {file_path}")
-            try:
-                from app.ingestion.pipeline import IngestionPipeline
-                pipeline = IngestionPipeline()
-                pipeline.ingest(str(file_path))
-                logger.success(f"[{job_id}] Policy ingested successfully.")
-            except Exception as exc:
-                logger.warning(f"[{job_id}] Policy ingestion warning: {exc}; proceeding with existing store.")
+            from app.ingestion.pipeline import IngestionPipeline
+
+            ingestion = IngestionPipeline().ingest(file_path)
+            document_ids = ingestion.get("document_ids", [])
+            if len(document_ids) != 1 or not document_ids[0]:
+                raise ValueError("Ingestion did not return a document ID for the uploaded policy.")
+            document_id = document_ids[0]
+        elif document_id is None or not PineconeManager().has_document(document_id):
+            raise ValueError("The selected document was not found in the policy index.")
+
+        _update_job(job_id, document_id=document_id)
 
         # 2. Compliance Analysis
         logger.info(f"[{job_id}] Starting RAG analysis for {company_name}...")
         kb = GDPRKnowledgeBase()
-        orchestrator = ComplianceOrchestrator(knowledge_base=kb)
+        orchestrator = ComplianceOrchestrator(
+            knowledge_base=kb,
+            document_id=document_id,
+            output_dir=output_dir,
+        )
 
         tot_requested = (end_article or kb.article_count()) - start_article + 1
 
@@ -102,7 +113,7 @@ def _run_background_analysis(
         result = orchestrator.run(
             start_article=start_article,
             end_article=end_article,
-            resume=True,
+            resume=False,
             company_name=company_name,
             policy_name=policy_name,
             progress_callback=on_progress,
@@ -121,7 +132,7 @@ def _run_background_analysis(
         t_pdf_start = time.perf_counter()
         pdf_path = None
         try:
-            report_gen = ComplianceReportGenerator()
+            report_gen = ComplianceReportGenerator(output_dir=output_dir)
             pdf_path = report_gen.generate_pdf_report(
                 analysis_data=result,
                 company_name=company_name,
@@ -173,12 +184,23 @@ async def start_analysis(
     policy_name: str = Form("Privacy Policy Document"),
     start_article: int = Form(1),
     end_article: int | None = Form(None),
+    document_id: str | None = Form(None),
 ) -> Dict[str, Any]:
     """
-    Start background GDPR compliance analysis.
-    Returns immediately with a job_id for status polling.
+    Start background analysis for one uploaded or previously indexed policy.
+    Pass an existing document_id from a prior job's status to reuse its policy.
     """
-    job_id = f"job_{uuid.uuid4().hex[:8]}"
+    document_id = document_id.strip() if document_id else None
+    has_upload = file is not None and bool(file.filename)
+    if has_upload == bool(document_id):
+        raise HTTPException(
+            status_code=422,
+            detail="Provide exactly one of a policy upload or an existing document_id.",
+        )
+
+    job_id = f"job_{uuid.uuid4().hex}"
+    output_dir = JOB_OUTPUT_ROOT / job_id
+    output_dir.mkdir(parents=True, exist_ok=False)
 
     saved_path: Path | None = None
     if file and file.filename:
@@ -194,6 +216,7 @@ async def start_analysis(
             "company_name": company_name,
             "policy_name": policy_name,
             "file_path": str(saved_path) if saved_path else None,
+            "document_id": document_id,
             "progress": 0,
             "progress_percent": 0.0,
             "current_article": start_article,
@@ -219,6 +242,8 @@ async def start_analysis(
         policy_name=policy_name,
         start_article=start_article,
         end_article=end_article,
+        document_id=document_id,
+        output_dir=output_dir,
     )
 
     return {
@@ -238,6 +263,7 @@ async def get_analysis_status(job_id: str) -> Dict[str, Any]:
 
     return {
         "job_id": job["job_id"],
+        "document_id": job.get("document_id"),
         "status": raw_status,
         "stage": job.get("stage", "ANALYZING"),
         "current_article": job.get("current_article", 1),

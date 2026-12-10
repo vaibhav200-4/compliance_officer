@@ -254,6 +254,7 @@ class ComplianceGroupRetriever:
         article_number: int,
         group_id: str,
         *,
+        document_id: str | None = None,
         top_k: int = 5,
         min_score: float | None = None,
     ) -> GroupEvidence:
@@ -277,6 +278,7 @@ class ComplianceGroupRetriever:
         t0 = time.perf_counter()
         evidence = self.retriever.retrieve(
             query=query,
+            document_id=document_id,
             top_k=top_k,
             min_score=min_score,
         )
@@ -300,6 +302,7 @@ class ComplianceGroupRetriever:
         self,
         article_number: int,
         *,
+        document_id: str | None = None,
         top_k: int = 5,
         min_score: float | None = None,
     ) -> list[GroupEvidence]:
@@ -315,6 +318,7 @@ class ComplianceGroupRetriever:
             result = self.retrieve_group(
                 article_number=article_number,
                 group_id=group.group_id,
+                document_id=document_id,
                 top_k=top_k,
                 min_score=min_score,
             )
@@ -340,6 +344,7 @@ class ComplianceGroupRetriever:
         article_number: int,
         group_id: str,
         *,
+        document_id: str | None = None,
         top_k: int = 5,
         min_score: float | None = None,
     ) -> GroupEvidence:
@@ -365,6 +370,7 @@ class ComplianceGroupRetriever:
             .similarity_search_by_vector(
                 vector,
                 namespace=COMPANY_POLICY_NAMESPACE,
+                document_id=document_id,
                 top_k=top_k,
             )
         )

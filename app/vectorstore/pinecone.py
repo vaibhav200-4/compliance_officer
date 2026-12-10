@@ -87,22 +87,30 @@ class PineconeManager:
         """Return Pinecone index statistics for connection verification."""
         return self.index.describe_index_stats()
 
+    def has_document(self, document_id: str) -> bool:
+        """Check for the first chunk written by the ingestion pipeline."""
+        chunk_id = f"{document_id}:0"
+        response = self.index.fetch(ids=[chunk_id], namespace=COMPANY_POLICY_NAMESPACE)
+        chunk = response.vectors.get(chunk_id)
+        return chunk is not None and (chunk.metadata or {}).get("document_id") == document_id
+
     def similarity_search(
         self,
         query: str,
         *,
         namespace: str = COMPANY_POLICY_NAMESPACE,
         top_k: int = 1,
+        document_id: str | None = None,
     ):
         """Search only the company-policy namespace."""
         if namespace != COMPANY_POLICY_NAMESPACE:
             raise ValueError("Company-policy search must use namespace 'company-policy'.")
         vector = self.embedder.embed_query(query)
-        return self.index.query(
-            vector=vector,
-            top_k=top_k,
+        return self.similarity_search_by_vector(
+            vector,
             namespace=namespace,
-            include_metadata=True,
+            top_k=top_k,
+            document_id=document_id,
         )
 
     def similarity_search_by_vector(
@@ -111,6 +119,7 @@ class PineconeManager:
         *,
         namespace: str = COMPANY_POLICY_NAMESPACE,
         top_k: int = 5,
+        document_id: str | None = None,
     ):
         """Search only the company-policy namespace using a supplied vector."""
         if namespace != COMPANY_POLICY_NAMESPACE:
@@ -123,9 +132,11 @@ class PineconeManager:
         logger.info(
             f"Performing vector-based similarity search in namespace '{namespace}'."
         )
+        filters = {"document_id": {"$eq": document_id}} if document_id is not None else None
         return self.index.query(
             vector=vector,
             top_k=top_k,
             namespace=namespace,
             include_metadata=True,
+            filter=filters,
         )

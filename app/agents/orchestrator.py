@@ -55,6 +55,7 @@ class ComplianceOrchestrator:
         knowledge_base: GDPRKnowledgeBase,
         *,
         output_dir: str | Path = "Data/analysis_results",
+        document_id: str | None = None,
         max_workers: int | None = None,
         max_group_workers: int | None = None,
         top_k: int = 5,
@@ -86,6 +87,7 @@ class ComplianceOrchestrator:
             )
 
         self.knowledge_base = knowledge_base
+        self.document_id = document_id
 
         self.output_dir = Path(output_dir)
         self.output_dir.mkdir(
@@ -100,6 +102,7 @@ class ComplianceOrchestrator:
 
         self.analyzer = AnalyzerAgent(
             knowledge_base=self.knowledge_base,
+            document_id=self.document_id,
             top_k=self.top_k,
             min_score=self.min_score,
             max_group_workers=self.max_group_workers,
@@ -770,6 +773,8 @@ class ComplianceOrchestrator:
         """
         final_path = self._result_path(article_number)
         temp_path = final_path.with_suffix(".tmp")
+        if self.document_id is not None:
+            result["document_id"] = self.document_id
 
         with self._lock:
             with temp_path.open("w", encoding="utf-8") as file:
@@ -827,6 +832,9 @@ class ComplianceOrchestrator:
                 result = json.load(file)
 
             if not isinstance(result, dict):
+                return False
+
+            if self.document_id is not None and result.get("document_id") != self.document_id:
                 return False
 
             required_fields = {
