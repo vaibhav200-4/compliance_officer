@@ -93,8 +93,8 @@ def analysis_app(monkeypatch, tmp_path):
         yield client, output_root, queries, ingested
 
 
-def submit(client, *, upload=None, document_id=None):
-    data = {"start_article": "5", "end_article": "5"}
+def submit(client, *, upload=None, document_id=None, end_article=5):
+    data = {"start_article": "5", "end_article": str(end_article)}
     if document_id is not None:
         data["document_id"] = document_id
     files = {"file": ("policy.txt", upload, "text/plain")} if upload is not None else None
@@ -200,3 +200,148 @@ def test_new_jobs_have_independent_checkpoints_and_reports(analysis_app):
         download = client.get(f"/api/analyze/{job_id}/download")
         assert download.status_code == 200
         assert download.content == (job_dir / f"{job_id}_report.pdf").read_bytes()
+
+
+@pytest.mark.parametrize("stage", ["retrieval", "judge"])
+def test_technical_failure_is_distinct_from_insufficient_evidence(analysis_app, monkeypatch, stage):
+    from app.compliance.judge import ComplianceJudge
+    from app.vectorstore.pinecone import PineconeManager
+
+    client, output_root, _, _ = analysis_app
+
+    def fail(*args, **kwargs):
+        raise RuntimeError("Offline service failure")
+
+    if stage == "retrieval":
+        monkeypatch.setattr(PineconeManager, "similarity_search", fail)
+    else:
+        monkeypatch.setattr(ComplianceJudge, "evaluate", fail)
+
+    job_id = submit(client, upload=b"policy-alpha").json()["job_id"]
+    status = client.get(f"/api/analyze/{job_id}/status").json()
+    assert status["status"] == "FAILED"
+    assert status["completed_articles"] == 0
+    assert status["failed_articles"] == [5]
+    assert status["result_ready"] and not status["report_ready"]
+    result = client.get(f"/api/analyze/{job_id}/result")
+    assert result.status_code == 200
+    report = result.json()
+    assert report["overall_score"] is None
+    assert report["statistics"]["INSUFFICIENT_EVIDENCE"] == 0
+    assert report["all_groups"]
+    assert all(group["status"] == "FAILED" and group["failure_stage"] == stage for group in report["all_groups"])
+    assert json.loads((output_root / job_id / "article_5.json").read_text(encoding="utf-8"))["completed_groups"] == 0
+
+
+def test_mixed_article_outcomes_preserve_results_and_pdf(analysis_app, monkeypatch):
+    from app.compliance.judge import ComplianceJudge
+
+    client, _, _, _ = analysis_app
+    evaluate = ComplianceJudge.evaluate
+
+    def fail_article_five(self, group, group_evidence):
+        if group.article_number == 5:
+            raise RuntimeError("Offline provider failure")
+        return evaluate(self, group, group_evidence)
+
+    monkeypatch.setattr(ComplianceJudge, "evaluate", fail_article_five)
+    job_id = submit(client, upload=b"policy-alpha", end_article=6).json()["job_id"]
+    status = client.get(f"/api/analyze/{job_id}/status").json()
+    assert status["status"] == "COMPLETED_WITH_FAILURES"
+    assert status["completed_articles"] == 1
+    assert status["failed_articles"] == [5]
+    report = client.get(f"/api/analyze/{job_id}/result").json()
+    assert report["status"] == "COMPLETED_WITH_FAILURES"
+    assert report["overall_score"] == 100
+    assert client.get(f"/api/analyze/{job_id}/download").status_code == 200
+
+
+def test_pdf_failure_leaves_structured_report_accessible(analysis_app, monkeypatch):
+    from app.reports.generator import ComplianceReportGenerator
+
+    client, output_root, _, _ = analysis_app
+
+    def fail_pdf(*args, **kwargs):
+        raise RuntimeError("Offline PDF renderer failure")
+
+    monkeypatch.setattr(ComplianceReportGenerator, "generate_pdf_report", fail_pdf)
+    job_id = submit(client, upload=b"policy-alpha").json()["job_id"]
+    status = client.get(f"/api/analyze/{job_id}/status").json()
+    assert status["status"] == "PARTIAL"
+    assert status["completed_articles"] == 1
+    assert status["result_ready"] and not status["report_ready"]
+    result = client.get(f"/api/analyze/{job_id}/result")
+    assert result.status_code == 200
+    on_disk = json.loads((output_root / job_id / "final_report.json").read_text(encoding="utf-8"))
+    assert result.json() == on_disk
+    assert client.get(f"/api/analyze/{job_id}/download").status_code == 400
+
+
+def test_reduced_coverage_is_failed_and_cannot_resume(analysis_app, monkeypatch):
+    from app.agents.orchestrator import ComplianceOrchestrator
+    from app.compliance.gdpr_kb import GDPRKnowledgeBase
+
+    client, output_root, _, _ = analysis_app
+    monkeypatch.setenv("FAST_TEST_MODE", "1")
+    job_id = submit(client, upload=b"policy-alpha").json()["job_id"]
+    status = client.get(f"/api/analyze/{job_id}/status").json()
+    assert status["status"] == "FAILED"
+    assert status["completed_articles"] == 0
+    job_dir = output_root / job_id
+    checkpoint = json.loads((job_dir / "article_5.json").read_text(encoding="utf-8"))
+    assert 0 < checkpoint["completed_groups"] < checkpoint["group_count"]
+    orchestrator = ComplianceOrchestrator(
+        knowledge_base=GDPRKnowledgeBase(), output_dir=job_dir, document_id="policy-alpha"
+    )
+    assert not orchestrator._is_completed(5)
+
+
+def test_malformed_retrieval_response_is_a_technical_failure(analysis_app, monkeypatch):
+    from app.vectorstore.pinecone import PineconeManager
+
+    client, _, _, _ = analysis_app
+    monkeypatch.setattr(PineconeManager, "similarity_search", lambda *args, **kwargs: {})
+    job_id = submit(client, upload=b"policy-alpha").json()["job_id"]
+    report = client.get(f"/api/analyze/{job_id}/result").json()
+    assert report["status"] == "FAILED"
+    assert report["statistics"]["FAILED"] > 0
+    assert report["statistics"]["INSUFFICIENT_EVIDENCE"] == 0
+
+
+def test_uncollected_futures_are_accounted_for_on_timeout(analysis_app, monkeypatch):
+    from concurrent.futures import TimeoutError, wait
+    from app.agents import orchestrator
+
+    client, _, _, _ = analysis_app
+
+    def deadline_elapsed(futures, timeout):
+        wait(futures)
+        raise TimeoutError()
+
+    monkeypatch.setattr(orchestrator, "as_completed", deadline_elapsed)
+    monkeypatch.setenv("FAST_TEST_MODE", "1")
+    job_id = submit(client, upload=b"policy-alpha").json()["job_id"]
+    report = client.get(f"/api/analyze/{job_id}/result").json()
+    assert report["status"] == "FAILED"
+    assert report["all_groups"]
+    assert all(group["error"] == "GROUP_TIMEOUT" for group in report["all_groups"])
+
+
+def test_repeated_orchestration_reports_only_current_run(analysis_app, tmp_path):
+    from app.agents.orchestrator import ComplianceOrchestrator
+    from app.compliance.gdpr_kb import GDPRKnowledgeBase
+
+    orchestrator = ComplianceOrchestrator(
+        knowledge_base=GDPRKnowledgeBase(), output_dir=tmp_path / "cli", document_id="policy-alpha"
+    )
+    first = orchestrator.run(start_article=5, end_article=5, resume=False)
+    second = orchestrator.run(start_article=6, end_article=6, resume=False)
+    assert first["final_report"]["articles_analyzed"] == [5]
+    assert second["final_report"]["articles_analyzed"] == [6]
+
+    path = tmp_path / "cli" / "article_6.json"
+    checkpoint = json.loads(path.read_text(encoding="utf-8"))
+    assert orchestrator._is_completed(6)
+    del checkpoint["verdict_version"]
+    path.write_text(json.dumps(checkpoint), encoding="utf-8")
+    assert not orchestrator._is_completed(6)

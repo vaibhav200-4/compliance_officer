@@ -93,8 +93,6 @@ def _run_background_analysis(
             output_dir=output_dir,
         )
 
-        tot_requested = (end_article or kb.article_count()) - start_article + 1
-
         def on_progress(completed_arts: int, total_arts: int, current_art: int, group_id: str) -> None:
             pct = round((completed_arts / max(1, total_arts)) * 100.0, 1)
             _update_job(
@@ -131,21 +129,32 @@ def _run_background_analysis(
         logger.info(f"[{job_id}] PDF_GENERATION_START")
         t_pdf_start = time.perf_counter()
         pdf_path = None
-        try:
-            report_gen = ComplianceReportGenerator(output_dir=output_dir)
-            pdf_path = report_gen.generate_pdf_report(
-                analysis_data=result,
-                company_name=company_name,
-                policy_name=policy_name,
-                output_filename=f"{job_id}_report.pdf",
-            )
-            t_pdf_dur = time.perf_counter() - t_pdf_start
-            logger.info(f"[{job_id}] PDF_GENERATION_COMPLETE | duration={t_pdf_dur:.2f}s")
-        except Exception as exc:
-            logger.error(f"[{job_id}] PDF_GENERATION_FAILED | error={exc}")
+        analysis_status = result["status"]
+        if analysis_status != "FAILED":
+            try:
+                report_gen = ComplianceReportGenerator(output_dir=output_dir)
+                pdf_path = report_gen.generate_pdf_report(
+                    analysis_data=result,
+                    company_name=company_name,
+                    policy_name=policy_name,
+                    output_filename=f"{job_id}_report.pdf",
+                )
+                t_pdf_dur = time.perf_counter() - t_pdf_start
+                logger.info(f"[{job_id}] PDF_GENERATION_COMPLETE | duration={t_pdf_dur:.2f}s")
+            except Exception as exc:
+                logger.error(f"[{job_id}] PDF_GENERATION_FAILED | error={exc}")
 
         elapsed = time.time() - start_time
-        final_status = "COMPLETED" if pdf_path and pdf_path.exists() else "PARTIAL"
+        report_ready = bool(pdf_path and pdf_path.is_file())
+        final_status = analysis_status
+        message = "Analysis and reports completed."
+        if analysis_status == "FAILED":
+            message = "No requested article was fully assessed. See the available analysis for technical failures."
+        elif analysis_status == "COMPLETED_WITH_FAILURES":
+            message = "Some requested articles could not be fully assessed. See the available analysis for details."
+        elif analysis_status == "PARTIAL_REPORT" or not report_ready:
+            final_status = "PARTIAL"
+            message = "Analysis completed, but one or more reports could not be generated."
         logger.info(f"[{job_id}] TOTAL_JOB_TIME | total={elapsed:.2f}s")
 
         _update_job(
@@ -153,13 +162,15 @@ def _run_background_analysis(
             status=final_status,
             progress_percent=100.0,
             progress=100,
-            completed_articles=tot_requested,
+            completed_articles=result["completed"],
+            total_articles=result["total"],
+            failed_articles=result["failed_articles"],
             elapsed_seconds=round(elapsed, 1),
             result=result,
             report=final_report,
             report_path=str(pdf_path) if pdf_path else None,
-            report_ready=bool(pdf_path and pdf_path.exists()),
-            message=f"Job finished with status {final_status}.",
+            report_ready=report_ready,
+            message=message,
         )
         logger.success(f"[{job_id}] Job finished in {elapsed:.1f}s with status={final_status}.")
 
@@ -272,6 +283,7 @@ async def get_analysis_status(job_id: str) -> Dict[str, Any]:
         "completed_groups": job.get("completed_groups", 0),
         "total_groups": job.get("total_groups", 0),
         "completed_articles": job.get("completed_articles", 0),
+        "failed_articles": job.get("failed_articles", []),
         "progress_percent": job.get("progress_percent", 0.0),
         "progress": job.get("progress", 0),
         "elapsed_seconds": elapsed,
@@ -280,6 +292,7 @@ async def get_analysis_status(job_id: str) -> Dict[str, Any]:
         "company_name": job.get("company_name"),
         "error": job.get("error"),
         "report_ready": job.get("report_ready", False),
+        "result_ready": job.get("result") is not None,
         "report": job.get("report"),
         "report_path": job.get("report_path"),
     }
@@ -290,19 +303,19 @@ async def get_analysis_result(job_id: str) -> Dict[str, Any]:
     """Get structured JSON result of a completed analysis job."""
     job = _get_job(job_id)
 
-    if str(job["status"]).lower() == "failed":
+    if job.get("result") is not None:
+        return job.get("report") or job["result"]
+
+    if job["status"] == "FAILED":
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail=f"Job failed: {job.get('error')}",
         )
 
-    if str(job["status"]).lower() not in ["completed", "completed_with_failures"] or not job.get("result"):
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail=f"Job is currently {job['status']}; results not ready.",
-        )
-
-    return job.get("report") or job["result"]
+    raise HTTPException(
+        status_code=status.HTTP_400_BAD_REQUEST,
+        detail=f"Job is currently {job['status']}; results not ready.",
+    )
 
 
 @router.get("/analyze/{job_id}/report")
@@ -312,7 +325,7 @@ async def download_analysis_report(job_id: str) -> FileResponse:
     job = _get_job(job_id)
     job_status = str(job.get("status", "")).upper()
 
-    if job_status not in ("COMPLETED", "PARTIAL") or not job.get("report_path"):
+    if not job.get("report_ready") or not job.get("report_path"):
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=f"Job status is '{job.get('status')}'; PDF report is not ready.",

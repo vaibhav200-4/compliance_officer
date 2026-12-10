@@ -232,6 +232,11 @@ class ComplianceReportGenerator:
             f"• <b>Non-Compliant / Unaddressed:</b> {summary['counts']['NOT_MET']} requirement groups lacked mandatory policy disclosures or operational commitments.<br/>"
             f"• <b>Conflicting Directives:</b> {summary['counts']['CONFLICTING']} groups contain policy language directly contradicting GDPR standards."
         )
+        if analysis_data.get("failed_articles"):
+            exec_summary_text += (
+                "<br/><br/>Some articles could not be fully assessed. "
+                "The score covers evaluated groups only, excluding technical failures."
+            )
         story.append(Paragraph(exec_summary_text, body_style))
         story.append(PageBreak())
 
@@ -258,7 +263,9 @@ class ComplianceReportGenerator:
                 status_html = "<font color='#94A3B8'>No Direct Obligation Groups</font>"
             else:
                 chap_statuses = [g["status"] for g in chap_groups]
-                if "CONFLICTING" in chap_statuses:
+                if "FAILED" in chap_statuses:
+                    status_html = "<font color='#64748B'><b>ASSESSMENT INCOMPLETE</b></font>"
+                elif "CONFLICTING" in chap_statuses:
                     status_html = "<font color='#DC2626'><b>CONFLICTING</b></font>"
                 elif "NOT_MET" in chap_statuses:
                     status_html = "<font color='#EF4444'><b>NOT MET</b></font>"
@@ -310,6 +317,8 @@ class ComplianceReportGenerator:
 
             if grp.get("gap"):
                 story.append(Paragraph(f"<b>Identified Gap / Finding:</b> {grp['gap']}", body_style))
+            if grp["status"] == "FAILED":
+                story.append(Paragraph("A technical failure prevented assessment of this group.", body_style))
 
             story.append(Spacer(1, 4))
 
@@ -518,6 +527,7 @@ class ComplianceReportGenerator:
             "CONFLICTING": 0,
             "INSUFFICIENT_EVIDENCE": 0,
             "NOT_APPLICABLE": 0,
+            "FAILED": 0,
         }
 
         total_obligations = 0
@@ -528,7 +538,7 @@ class ComplianceReportGenerator:
             total_obligations += len(grp.get("sub_obligations", []))
 
         total_groups = len(all_groups)
-        applicable_groups = total_groups - counts["NOT_APPLICABLE"]
+        applicable_groups = total_groups - counts["NOT_APPLICABLE"] - counts["FAILED"]
 
         if applicable_groups > 0:
             overall_score = ((counts["MET"] * 1.0 + counts["PARTIALLY_MET"] * 0.5) / applicable_groups) * 100.0

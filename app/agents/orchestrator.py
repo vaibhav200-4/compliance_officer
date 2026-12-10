@@ -25,6 +25,7 @@ from app.core.logger import get_logger
 
 
 logger = get_logger()
+CHECKPOINT_VERDICT_VERSION = 1
 
 
 @dataclass(frozen=True)
@@ -108,8 +109,6 @@ class ComplianceOrchestrator:
             max_group_workers=self.max_group_workers,
         )
 
-        self.report_agent = ReportAgent(output_dir=self.output_dir)
-
         # Protects file writes and shared state counters
         self._lock = threading.Lock()
 
@@ -173,9 +172,9 @@ class ComplianceOrchestrator:
 
             fast_start = os.getenv("FAST_TEST_START_ARTICLE")
             fast_count = os.getenv("FAST_TEST_ARTICLE_COUNT")
-            if fast_start and fast_start.isdigit():
+            if self.document_id is None and fast_start and fast_start.isdigit():
                 start_article = int(fast_start)
-            if fast_count and fast_count.isdigit():
+            if self.document_id is None and fast_count and fast_count.isdigit():
                 end_article = min(total_articles, start_article + int(fast_count) - 1)
 
         article_numbers = list(range(start_article, end_article + 1))
@@ -193,7 +192,10 @@ class ComplianceOrchestrator:
             logger.info(msg_fast)
             print(msg_fast, flush=True)
 
+        consumer_thread = None
+        consumer_stopping = False
         try:
+            report_agent = ReportAgent(output_dir=self.output_dir)
             # -----------------------------------------------------
             # Parallel Incremental Consumer Queue (ReportAgent)
             # -----------------------------------------------------
@@ -201,32 +203,36 @@ class ComplianceOrchestrator:
 
             def _report_consumer():
                 while True:
+                    item = result_queue.get()
                     try:
-                        item = result_queue.get()
                         if item is None:
-                            result_queue.task_done()
                             break
-                        self.report_agent.consume_result(item)
+                        report_agent.consume_result(item)
                     except Exception as exc:
                         logger.error(f"REPORT_AGENT_ERROR | Error consuming result: {exc}")
                     finally:
                         result_queue.task_done()
 
-            consumer_thread = threading.Thread(
+            thread = threading.Thread(
                 target=_report_consumer,
                 name="report-agent-consumer",
                 daemon=True,
             )
-            consumer_thread.start()
+            thread.start()
+            consumer_thread = thread
 
             # -----------------------------------------------------
             # 1. Filter completed articles (Resume behavior)
             # -----------------------------------------------------
             completed = []
+            article_results: dict[int, dict[str, Any]] = {}
             if resume:
                 for article_number in article_numbers:
-                    if self._is_completed(article_number):
+                    checkpoint = self._load_completed_checkpoint(article_number)
+                    if checkpoint is not None:
                         completed.append(article_number)
+                        article_results[article_number] = checkpoint
+                        result_queue.put(checkpoint)
 
             pending = [
                 article for article in article_numbers if article not in completed
@@ -238,18 +244,6 @@ class ComplianceOrchestrator:
                 pending=pending,
             )
 
-            article_results: dict[int, dict[str, Any]] = {}
-            for art_num in completed:
-                path = self._result_path(art_num)
-                if path.exists():
-                    try:
-                        with path.open("r", encoding="utf-8") as f:
-                            res = json.load(f)
-                            article_results[art_num] = res
-                            result_queue.put(res)
-                    except Exception:
-                        pass
-
             if not pending:
                 msg_all_done = "ALL_ARTICLES_COMPLETE | All requested articles are already completed."
                 logger.success(msg_all_done)
@@ -259,10 +253,11 @@ class ComplianceOrchestrator:
                 logger.info("REPORT_AGENT_START | Finalizing report...")
                 print("REPORT_AGENT_START", flush=True)
 
+                consumer_stopping = True
                 result_queue.put(None)
-                consumer_thread.join(timeout=10.0)
+                consumer_thread.join()
                 try:
-                    final_report = self.report_agent.finalize_report(
+                    final_report = report_agent.finalize_report(
                         company_name=company_name,
                         policy_name=policy_name,
                     )
@@ -275,7 +270,7 @@ class ComplianceOrchestrator:
                 logger.info("JOB_COMPLETED")
                 print("JOB_COMPLETED", flush=True)
                 return {
-                    "status": "COMPLETED",
+                    "status": "COMPLETED" if final_report is not None else "PARTIAL_REPORT",
                     "total": len(article_numbers),
                     "completed": len(completed),
                     "successful": len(completed),
@@ -293,7 +288,6 @@ class ComplianceOrchestrator:
             # 2. Extract group tasks and process 0-group articles
             # -----------------------------------------------------
             successful = []
-            failed = []
 
             pending_group_counts: dict[int, int] = {}
             group_results_by_article: dict[int, dict[str, dict[str, Any]]] = {}
@@ -417,10 +411,10 @@ class ComplianceOrchestrator:
                                 "group_id": task.group.group_id,
                                 "principle": task.group.principle,
                                 "condition_logic": task.group.condition_logic,
-                                "status": "INSUFFICIENT_EVIDENCE",
+                                "status": "FAILED",
                                 "confidence": 0.0,
                                 "reason": "Group worker crashed.",
-                                "gap": str(exc),
+                                "gap": None,
                                 "evidence_count": 0,
                                 "sub_obligations": [],
                                 "error": str(exc),
@@ -446,7 +440,10 @@ class ComplianceOrchestrator:
                     logger.error(msg_tout)
                     print(msg_tout, flush=True)
 
-                    unfinished_tasks = [task for fut, task in future_to_task.items() if not fut.done()]
+                    unfinished_tasks = [
+                        task for task in future_to_task.values()
+                        if task.group.group_id not in group_results_by_article[task.article_number]
+                    ]
                     for task in unfinished_tasks:
                         msg_unf = f"UNFINISHED_GROUP | Article={task.article_number} | Group={task.group.group_id}"
                         logger.error(msg_unf)
@@ -456,10 +453,10 @@ class ComplianceOrchestrator:
                             "group_id": task.group.group_id,
                             "principle": task.group.principle,
                             "condition_logic": task.group.condition_logic,
-                            "status": "INSUFFICIENT_EVIDENCE",
+                            "status": "FAILED",
                             "confidence": 0.0,
                             "reason": f"Group worker exceeded FAST_TEST_MODE {fast_test_timeout}s timeout.",
-                            "gap": "FAST_TEST_MODE timeout",
+                            "gap": None,
                             "evidence_count": 0,
                             "sub_obligations": [],
                             "error": "GROUP_TIMEOUT",
@@ -491,7 +488,8 @@ class ComplianceOrchestrator:
             # 4. Final Summary & Report Generation
             # -----------------------------------------------------
             total_successful = len(completed) + len(successful)
-            msg_all_comp = f"ALL_ARTICLES_COMPLETE | Processed {total_successful}/{len(article_numbers)} articles."
+            failed = sorted(set(article_numbers) - set(completed) - set(successful))
+            msg_all_comp = f"ARTICLE_OUTCOMES | Completed {total_successful}/{len(article_numbers)} articles, failed={len(failed)}."
             logger.info(msg_all_comp)
             print(msg_all_comp, flush=True)
             logger.info("RESULT_AGGREGATION_START | Aggregating final results...")
@@ -499,21 +497,14 @@ class ComplianceOrchestrator:
             print("RESULT_AGGREGATION_COMPLETE", flush=True)
 
             # Stop ReportAgent consumer thread and trigger finalization
+            consumer_stopping = True
             result_queue.put(None)
-            consumer_thread.join(timeout=10.0)
-            if consumer_thread.is_alive():
-                msg_rep_to = "REPORT_AGENT_CONSUMER_TIMEOUT"
-                logger.warning(msg_rep_to)
-                print(msg_rep_to, flush=True)
-            else:
-                msg_rep_jo = "REPORT_AGENT_CONSUMER_JOINED"
-                logger.info(msg_rep_jo)
-                print(msg_rep_jo, flush=True)
+            consumer_thread.join()
 
             logger.info("REPORT_AGENT_START | Triggering Report Agent finalization...")
             print("REPORT_AGENT_START", flush=True)
             try:
-                final_report = self.report_agent.finalize_report(
+                final_report = report_agent.finalize_report(
                     company_name=company_name,
                     policy_name=policy_name,
                 )
@@ -526,16 +517,16 @@ class ComplianceOrchestrator:
 
             summary = {
                 "status": (
-                    "COMPLETED"
-                    if not failed and final_report is not None
-                    else ("PARTIAL_REPORT" if final_report is None else "COMPLETED_WITH_FAILURES")
+                    ("COMPLETED_WITH_FAILURES" if total_successful else "FAILED")
+                    if failed
+                    else ("COMPLETED" if final_report is not None else "PARTIAL_REPORT")
                 ),
                 "total": len(article_numbers),
                 "completed": total_successful,
                 "successful_this_run": len(successful),
                 "resumed": len(completed),
                 "failed": len(failed),
-                "failed_articles": sorted(failed),
+                "failed_articles": failed,
                 "output_dir": str(self.output_dir),
                 "article_results": article_results,
                 "final_report": final_report,
@@ -557,6 +548,10 @@ class ComplianceOrchestrator:
             logger.exception(msg_fail)
             print(msg_fail, flush=True)
             raise
+        finally:
+            if consumer_thread is not None and not consumer_stopping:
+                result_queue.put(None)
+                consumer_thread.join()
 
     def _store_group_result(
         self,
@@ -627,7 +622,8 @@ class ComplianceOrchestrator:
             print(msg_fin_comp, flush=True)
 
             with self._lock:
-                successful.append(art_num)
+                if art_result["status"] != "FAILED":
+                    successful.append(art_num)
                 article_results[art_num] = art_result
             result_queue.put(art_result)
 
@@ -676,6 +672,11 @@ class ComplianceOrchestrator:
 
         art_status = self.analyzer._aggregate_article_status(ordered_group_results)
         art_confidence = self.analyzer._calculate_article_confidence(ordered_group_results)
+        expected_groups = len(self.knowledge_base.get_groups(art_num))
+        completed_groups = sum(group["status"] != "FAILED" for group in ordered_group_results)
+        if completed_groups != expected_groups:
+            art_status = "FAILED"
+            art_confidence = 0.0
         art_duration = time.perf_counter() - start_time
 
         art_result = {
@@ -684,8 +685,8 @@ class ComplianceOrchestrator:
             "checkability": art_obj.checkability,
             "status": art_status,
             "confidence": art_confidence,
-            "group_count": len(ordered_group_results),
-            "completed_groups": len(ordered_group_results),
+            "group_count": expected_groups,
+            "completed_groups": completed_groups,
             "groups": ordered_group_results,
             "performance": {
                 "wall_clock_time": round(art_duration, 4),
@@ -775,6 +776,7 @@ class ComplianceOrchestrator:
         temp_path = final_path.with_suffix(".tmp")
         if self.document_id is not None:
             result["document_id"] = self.document_id
+        result["verdict_version"] = CHECKPOINT_VERDICT_VERSION
 
         with self._lock:
             with temp_path.open("w", encoding="utf-8") as file:
@@ -823,19 +825,22 @@ class ComplianceOrchestrator:
         self,
         article_number: int,
     ) -> bool:
+        return self._load_completed_checkpoint(article_number) is not None
+
+    def _load_completed_checkpoint(self, article_number: int) -> dict[str, Any] | None:
         path = self._result_path(article_number)
         if not path.exists():
-            return False
+            return None
 
         try:
             with path.open("r", encoding="utf-8") as file:
                 result = json.load(file)
 
             if not isinstance(result, dict):
-                return False
+                return None
 
             if self.document_id is not None and result.get("document_id") != self.document_id:
-                return False
+                return None
 
             required_fields = {
                 "article_number",
@@ -845,18 +850,28 @@ class ComplianceOrchestrator:
             }
 
             if not required_fields.issubset(result.keys()):
-                return False
+                return None
 
-            if result.get("status") == "FAILED":
-                return False
+            if result["article_number"] != article_number or result.get("verdict_version") != CHECKPOINT_VERDICT_VERSION:
+                return None
+            expected_ids = {group.group_id for group in self.knowledge_base.get_groups(article_number)}
+            groups = result["groups"]
+            if (
+                result["status"] == "FAILED"
+                or not isinstance(groups, list)
+                or any(not isinstance(group, dict) or group.get("status") in (None, "FAILED") for group in groups)
+                or len(groups) != len(expected_ids)
+                or {group.get("group_id") for group in groups} != expected_ids
+            ):
+                return None
 
-            return True
+            return result
 
         except (json.JSONDecodeError, OSError):
             logger.warning(
                 f"Invalid result file for Article {article_number}; it will be reprocessed."
             )
-            return False
+            return None
 
     # =========================================================
     # DISPLAY

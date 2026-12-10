@@ -59,6 +59,8 @@ if "job_status" not in st.session_state:
     st.session_state.job_status = None
 if "result_data" not in st.session_state:
     st.session_state.result_data = None
+if "job_outcome" not in st.session_state:
+    st.session_state.job_outcome = None
 
 # Sidebar Configuration
 with st.sidebar:
@@ -100,6 +102,7 @@ if start_btn:
             st.session_state.job_id = res_json["job_id"]
             st.session_state.job_status = "queued"
             st.session_state.result_data = None
+            st.session_state.job_outcome = None
             st.success(f"Analysis job started! Job ID: `{st.session_state.job_id}`")
             st.rerun()
         else:
@@ -117,30 +120,40 @@ if st.session_state.job_id and current_status in ["queued", "running"]:
         status_resp = requests.get(f"{BACKEND_URL}/api/analyze/{st.session_state.job_id}/status", timeout=5)
         if status_resp.status_code == 200:
             job_info = status_resp.json()
-            st.session_state.job_status = job_info["status"]
             job_st_lower = str(job_info["status"]).lower()
 
             if job_st_lower in ["running", "queued"]:
+                st.session_state.job_status = job_info["status"]
                 prog = job_info.get("progress", 50)
                 st.progress(prog / 100.0)
                 st.info(f"**Status:** Analysis {job_st_lower}... | **Elapsed:** {job_info.get('elapsed_seconds', 0)}s")
                 time.sleep(2)
                 st.rerun()
-            elif job_st_lower in ["completed", "completed_with_failures"]:
-                st.success("🎉 Compliance Analysis & Report Generation Completed!")
+            elif job_st_lower in ["completed", "completed_with_failures", "partial", "failed"]:
                 if job_info.get("report"):
                     st.session_state.result_data = job_info["report"]
-                else:
+                elif job_info.get("result_ready"):
                     res_resp = requests.get(f"{BACKEND_URL}/api/analyze/{st.session_state.job_id}/result", timeout=10)
-                    if res_resp.status_code == 200:
-                        st.session_state.result_data = res_resp.json()
+                    res_resp.raise_for_status()
+                    st.session_state.result_data = res_resp.json()
+                st.session_state.job_status = job_info["status"]
+                st.session_state.job_outcome = job_info
                 st.rerun()
-            elif job_st_lower == "failed":
-                st.error(f"❌ Analysis Job Failed: {job_info.get('error')}")
     except Exception as e:
         st.warning(f"Waiting for status update... ({e})")
         time.sleep(2)
         st.rerun()
+
+job_outcome = st.session_state.job_outcome
+if job_outcome:
+    terminal_status = job_outcome["status"].lower()
+    message = job_outcome.get("message", "")
+    if terminal_status == "failed":
+        st.error(message)
+    elif terminal_status == "completed":
+        st.success(message)
+    else:
+        st.warning(message)
 
 # Results Dashboard Section
 if st.session_state.result_data:
@@ -172,11 +185,17 @@ if st.session_state.result_data:
             counts[st_val] = counts.get(st_val, 0) + 1
 
     total_grps = len(all_groups)
-    score = float(res.get("overall_score", 0.0)) if "overall_score" in res else (
-        ((counts.get("MET", 0) * 1.0 + counts.get("PARTIALLY_MET", 0) * 0.5) / total_grps * 100.0) if total_grps > 0 else 0.0
+    applicable_groups = total_grps - counts.get("FAILED", 0) - counts.get("NOT_APPLICABLE", 0)
+    fallback_score = (
+        (counts.get("MET", 0) + counts.get("PARTIALLY_MET", 0) * 0.5) / applicable_groups * 100.0
+        if applicable_groups > 0 else 0.0
     )
+    score = res.get("overall_score", fallback_score)
+    if job_outcome and job_outcome["status"] == "FAILED":
+        score = None
 
     risk_level = res.get("risk_level") or (
+        "NOT ASSESSED" if score is None else
         "🚨 CRITICAL RISK" if counts.get("CONFLICTING", 0) > 0 or counts.get("NOT_MET", 0) > 3 or score < 50 else (
             "⚠️ HIGH RISK" if counts.get("NOT_MET", 0) > 0 or score < 75 else (
                 "⚡ MEDIUM RISK" if score < 90 else "✅ LOW RISK"
@@ -186,7 +205,7 @@ if st.session_state.result_data:
 
     # Score Metrics Row
     m1, m2, m3, m4, m5, m6 = st.columns(6)
-    m1.metric("Compliance Score", f"{score:.1f}%")
+    m1.metric("Compliance Score", "Unavailable" if score is None else f"{float(score):.1f}%")
     m2.metric("Fully Met", counts.get("MET", 0))
     m3.metric("Partially Met", counts.get("PARTIALLY_MET", 0))
     m4.metric("Not Met", counts.get("NOT_MET", 0))
@@ -197,10 +216,13 @@ if st.session_state.result_data:
     d_col1, d_col2 = st.columns(2)
 
     with d_col1:
-        pdf_url = f"{BACKEND_URL}/api/analyze/{st.session_state.job_id}/download"
-        try:
-            resp = requests.get(pdf_url)
-            if resp.status_code == 200 and resp.content.startswith(b"%PDF-"):
+        if job_outcome and job_outcome.get("report_ready"):
+            pdf_url = f"{BACKEND_URL}/api/analyze/{st.session_state.job_id}/download"
+            try:
+                resp = requests.get(pdf_url, timeout=10)
+                resp.raise_for_status()
+                if not resp.content.startswith(b"%PDF-"):
+                    raise ValueError("Invalid PDF response.")
                 st.download_button(
                     label="📄 Download Official PDF Compliance Report",
                     data=resp.content,
@@ -208,10 +230,10 @@ if st.session_state.result_data:
                     mime="application/pdf",
                     use_container_width=True,
                 )
-            else:
-                st.button("📄 PDF Report Downloading...", disabled=True)
-        except Exception:
-            st.button("📄 PDF Report Downloading...", disabled=True)
+            except (requests.RequestException, ValueError):
+                st.warning("The PDF report could not be downloaded.")
+        else:
+            st.info("The PDF report is unavailable.")
 
     with d_col2:
         json_str = json.dumps(res, indent=2)

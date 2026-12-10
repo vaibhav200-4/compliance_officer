@@ -227,6 +227,7 @@ class ReportAgent:
             "CONFLICTING": 0,
             "INSUFFICIENT_EVIDENCE": 0,
             "NOT_APPLICABLE": 0,
+            "FAILED": 0,
         }
 
         total_obligations = 0
@@ -237,7 +238,11 @@ class ReportAgent:
             total_obligations += len(grp.get("sub_obligations", []))
 
         total_groups = len(all_groups)
-        applicable_groups = total_groups - counts["NOT_APPLICABLE"]
+        applicable_groups = total_groups - counts["NOT_APPLICABLE"] - counts["FAILED"]
+        failed_articles = [
+            number for number in articles_analyzed if article_map[number].get("status") == "FAILED"
+        ]
+        all_articles_failed = bool(failed_articles) and len(failed_articles) == len(articles_analyzed)
 
         if applicable_groups > 0:
             overall_score = ((counts["MET"] * 1.0 + counts["PARTIALLY_MET"] * 0.5) / applicable_groups) * 100.0
@@ -262,6 +267,10 @@ class ReportAgent:
         else:
             risk_level = "LOW RISK"
 
+        if all_articles_failed:
+            overall_status = "FAILED"
+            risk_level = "NOT ASSESSED"
+
         # Executive Summary
         exec_summary = (
             f"GDPR Compliance Audit for '{company_name}' evaluating document '{policy_name}'. "
@@ -270,6 +279,13 @@ class ReportAgent:
             f"The overall compliance score is {overall_score:.1f}% with an overall status of '{overall_status}' "
             f"and a risk posture of '{risk_level}'."
         )
+        if all_articles_failed:
+            exec_summary = "No requested article was fully assessed. Review the technical failures in the findings."
+        elif failed_articles:
+            exec_summary += (
+                f" {len(failed_articles)} article(s) could not be fully assessed. "
+                "The score covers evaluated groups only, excluding technical failures."
+            )
 
         # Key Compliance Gaps & Recommendations
         key_gaps: list[dict[str, Any]] = []
@@ -301,11 +317,14 @@ class ReportAgent:
             "company_name": company_name,
             "policy_name": policy_name,
             "timestamp": datetime.now().isoformat(),
-            "status": "COMPLETED",
+            "status": "FAILED" if all_articles_failed else (
+                "COMPLETED_WITH_FAILURES" if failed_articles else "COMPLETED"
+            ),
             "overall_status": overall_status,
-            "overall_score": round(overall_score, 1),
+            "overall_score": None if all_articles_failed else round(overall_score, 1),
             "risk_level": risk_level,
             "articles_analyzed": articles_analyzed,
+            "failed_articles": failed_articles,
             "total_groups": total_groups,
             "total_obligations": total_obligations,
             "statistics": counts,
@@ -337,13 +356,15 @@ class ReportAgent:
 
     def _build_markdown_report(self, report: dict[str, Any]) -> str:
         """Build clean Markdown representation of the compliance report."""
+        score = report["overall_score"]
+        score_text = "Unavailable" if score is None else f"{score}%"
         lines = [
             f"# GDPR Compliance Report — {report['company_name']}",
             "",
             f"**Policy Document:** {report['policy_name']}  ",
             f"**Audit Date:** {report['timestamp']}  ",
             f"**Overall Compliance Status:** `{report['overall_status']}`  ",
-            f"**Compliance Score:** `{report['overall_score']}%`  ",
+            f"**Compliance Score:** `{score_text}`  ",
             f"**Risk Level:** `{report['risk_level']}`",
             "",
             "---",
@@ -362,13 +383,14 @@ class ReportAgent:
             f"| Conflicting (CONFLICTING) | {report['statistics'].get('CONFLICTING', 0)} |",
             f"| Insufficient Evidence | {report['statistics'].get('INSUFFICIENT_EVIDENCE', 0)} |",
             f"| Not Applicable | {report['statistics'].get('NOT_APPLICABLE', 0)} |",
+            f"| Technical Failures | {report['statistics'].get('FAILED', 0)} |",
             "",
             "## Key Compliance Gaps",
             "",
         ]
 
         if not report["key_gaps"]:
-            lines.append("No critical compliance gaps detected.")
+            lines.append("No critical compliance gaps recorded in the evaluated groups.")
         else:
             for gap in report["key_gaps"]:
                 lines.append(
@@ -383,7 +405,7 @@ class ReportAgent:
         ])
 
         if not report["recommendations"]:
-            lines.append("No immediate remediation steps required.")
+            lines.append("No remediation recommendations recorded for the evaluated groups.")
         else:
             for rec in report["recommendations"]:
                 lines.append(f"1. **[{rec['priority']}]** (Article {rec['article_number']}): {rec['action']}")

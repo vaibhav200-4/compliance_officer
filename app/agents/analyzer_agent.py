@@ -246,10 +246,10 @@ class AnalyzerAgent:
                             "condition_logic": (
                                 group.condition_logic
                             ),
-                            "status": "INSUFFICIENT_EVIDENCE",
+                            "status": "FAILED",
                             "confidence": 0.0,
                             "reason": "Group analysis crashed.",
-                            "gap": str(exc),
+                            "gap": None,
                             "evidence_count": 0,
                             "sub_obligations": [],
                             "error": str(exc),
@@ -308,9 +308,7 @@ class AnalyzerAgent:
             "status": article_status,
             "confidence": article_confidence,
             "group_count": len(groups),
-            "completed_groups": len(
-                group_results
-            ),
+            "completed_groups": sum(group["status"] != "FAILED" for group in group_results),
             "groups": group_results,
             "performance": {
                 "wall_clock_time": round(art_duration, 4),
@@ -339,8 +337,8 @@ class AnalyzerAgent:
     #
     # This runs either inline (sequential path) or inside a
     # ThreadPoolExecutor worker (concurrent path). It must never
-    # raise -- all failure modes are converted into an
-    # INSUFFICIENT_EVIDENCE group result so one bad group/LLM
+    # raise -- technical errors are converted into a FAILED
+    # group result so one bad group/LLM
     # response never destroys the whole article.
     # ============================================================
 
@@ -359,6 +357,7 @@ class AnalyzerAgent:
         print(msg_grp_start, flush=True)
 
         group_evidence = None
+        failure_stage = "retrieval"
 
         try:
             msg_ret_start = f"RETRIEVAL_START | Article={article_number} | Group={group.group_id}"
@@ -384,6 +383,7 @@ class AnalyzerAgent:
             print(msg_judge_start, flush=True)
 
             t_j = time.perf_counter()
+            failure_stage = "judge"
             sub_verdicts = self.judge.evaluate(
                 group=group,
                 group_evidence=group_evidence,
@@ -394,6 +394,7 @@ class AnalyzerAgent:
             logger.info(msg_judge_comp)
             print(msg_judge_comp, flush=True)
 
+            failure_stage = "aggregation"
             group_status = self._aggregate_group_status(
                 group.condition_logic,
                 sub_verdicts,
@@ -469,13 +470,14 @@ class AnalyzerAgent:
                 "group_id": group.group_id,
                 "principle": group.principle,
                 "condition_logic": group.condition_logic,
-                "status": "INSUFFICIENT_EVIDENCE",
+                "status": "FAILED",
                 "confidence": 0.0,
-                "reason": "Group analysis failed.",
-                "gap": str(exc),
+                "reason": f"Technical failure during {failure_stage}.",
+                "gap": None,
                 "evidence_count": evidence_count,
                 "sub_obligations": [],
                 "error": str(exc),
+                "failure_stage": failure_stage,
                 "performance": {
                     "retrieval_time": 0.0,
                     "llm_time": 0.0,
@@ -612,6 +614,9 @@ class AnalyzerAgent:
             result["status"]
             for result in group_results
         ]
+
+        if "FAILED" in statuses:
+            return "FAILED"
 
         if "CONFLICTING" in statuses:
             return "CONFLICTING"

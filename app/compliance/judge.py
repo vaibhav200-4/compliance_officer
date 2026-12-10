@@ -136,6 +136,18 @@ class ComplianceJudge:
         start_eval = time.perf_counter()
         metrics = EvaluationMetrics()
 
+        if not group_evidence.evidence:
+            return VerdictList([
+                SubObligationVerdict(
+                    obligation_id=ob.id,
+                    status="INSUFFICIENT_EVIDENCE",
+                    reason="No relevant policy evidence was retrieved.",
+                    evidence=(),
+                    confidence=0.0,
+                )
+                for ob in group.obligations
+            ], metrics=metrics)
+
         prompt = self._build_prompt(
             group=group,
             group_evidence=group_evidence,
@@ -226,20 +238,7 @@ class ComplianceJudge:
             f"group={group.group_id} | last_error={last_error}"
         )
 
-        fallback_reason = (
-            f"Unable to obtain a valid assessment from LLM providers: {last_error or 'No endpoints available'}"
-        )
-        fallback_verdicts = [
-            SubObligationVerdict(
-                obligation_id=ob.id,
-                status="INSUFFICIENT_EVIDENCE",
-                reason=fallback_reason,
-                evidence=(),
-                confidence=0.0,
-            )
-            for ob in group.obligations
-        ]
-        return VerdictList(fallback_verdicts, metrics=metrics)
+        raise EndpointError("No LLM provider returned a valid assessment.") from last_error
 
     # ============================================================
     # PROMPT
@@ -315,7 +314,8 @@ IMPORTANT RULES
 3. Evidence references MUST use existing chunk_id.
 4. Quotes must be EXACT short text quotes from the supplied evidence. Do NOT invent quotes.
 5. Confidence must be between 0.0 and 1.0.
-6. Return JSON only. No markdown fences.
+6. Every verdict other than INSUFFICIENT_EVIDENCE requires at least one valid citation.
+7. Return JSON only. No markdown fences.
 
 ============================================================
 OUTPUT FORMAT
@@ -538,7 +538,6 @@ OUTPUT FORMAT
             evidence.chunk_id: evidence.text
             for evidence in group_evidence.evidence
         }
-        first_chunk_id = group_evidence.evidence[0].chunk_id if group_evidence.evidence else None
 
         results = []
 
@@ -577,55 +576,23 @@ OUTPUT FORMAT
                 if not isinstance(evidence_item, dict):
                     continue
 
-                chunk_id = str(evidence_item.get("chunk_id", ""))
-                quote = str(evidence_item.get("quote", ""))
-
-                # Fallback matching for unknown chunk_id
-                if chunk_id not in evidence_map:
-                    # Attempt to find chunk containing quote
-                    found_chunk = None
-                    if quote.strip():
-                        for cid, ctext in evidence_map.items():
-                            if self._quote_exists_in_text(quote, ctext):
-                                found_chunk = cid
-                                break
-                    if found_chunk:
-                        chunk_id = found_chunk
-                    elif first_chunk_id:
-                        chunk_id = first_chunk_id
-                    else:
-                        continue  # Skip invalid chunk if no evidence available
-
-                if not quote.strip():
-                    if chunk_id in evidence_map:
-                        quote = evidence_map[chunk_id][:150] + "..."
-                    else:
-                        continue
-
-                # Soft Quote Validation: check if quote exists, or fall back to snippet
-                chunk_text = evidence_map.get(chunk_id, "")
-                if chunk_text and not self._quote_exists_in_text(quote, chunk_text):
-                    logger.warning(
-                        f"Quote for {obligation_id} not strictly matched in chunk '{chunk_id}'. "
-                        f"Applying soft quote match."
-                    )
-                    # Extract a matching snippet or use clean quote snippet
-                    words = quote.split()
-                    if len(words) > 3:
-                        # Try prefix words match
-                        short_quote = " ".join(words[:5])
-                        if short_quote.lower() in chunk_text.lower():
-                            quote = short_quote
-                        else:
-                            quote = chunk_text[:150] + "..."
-                    else:
-                        quote = chunk_text[:150] + "..."
+                chunk_id = evidence_item.get("chunk_id")
+                quote = evidence_item.get("quote")
+                if not isinstance(chunk_id, str) or not isinstance(quote, str):
+                    continue
+                if not self._quote_exists_in_text(quote, evidence_map.get(chunk_id, "")):
+                    continue
 
                 references.append(
                     EvidenceReference(
                         chunk_id=chunk_id,
                         quote=quote,
                     )
+                )
+
+            if status != "INSUFFICIENT_EVIDENCE" and not references:
+                raise EvidenceValidationError(
+                    f"Verdict {status} for {obligation_id} has no valid supporting citation."
                 )
 
             results.append(
@@ -642,40 +609,6 @@ OUTPUT FORMAT
 
     @staticmethod
     def _quote_exists_in_text(quote: str, text: str) -> bool:
-        """
-        Whitespace-normalized substring matching to check if quote exists in retrieved text.
-        Supports ellipsis (...), punctuation stripping, and sub-phrase matching.
-        """
-        if not quote or not text:
-            return False
-
-        norm_quote = re.sub(r"\s+", " ", quote).strip().lower()
-        norm_text = re.sub(r"\s+", " ", text).strip().lower()
-
-        if norm_quote in norm_text:
-            return True
-
-        # Strip punctuation
-        clean_quote_str = re.sub(r"[^\w\s]", "", norm_quote).strip()
-        clean_text_str = re.sub(r"[^\w\s]", "", norm_text).strip()
-        if clean_quote_str and clean_quote_str in clean_text_str:
-            return True
-
-        # Handle ellipsis inside or at the end of quotes (e.g. "foo...bar" or "foo...")
-        fragments = [f.strip() for f in re.split(r"\.{3,}|\u2026", norm_quote) if len(f.strip()) >= 4]
-        if fragments and any(f in norm_text for f in fragments):
-            return True
-
-        clean_quote = norm_quote.strip(".… \t\n")
-        if len(clean_quote) >= 4 and clean_quote in norm_text:
-            return True
-
-        # Handle word prefix & suffix match for long quotes truncated with trailing/middle dots
-        words = clean_quote.split()
-        if len(words) >= 4:
-            prefix = " ".join(words[:3])
-            suffix = " ".join(words[-3:])
-            if prefix in norm_text or suffix in norm_text:
-                return True
-
-        return False
+        """Match the full quote, allowing only whitespace normalization."""
+        normalized_quote = " ".join(quote.split())
+        return bool(normalized_quote) and normalized_quote in " ".join(text.split())

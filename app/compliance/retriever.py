@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any
 
+from app.core.exceptions import RetrievalError
 from app.core.logger import get_logger
 from app.vectorstore.pinecone import (
     COMPANY_POLICY_NAMESPACE,
@@ -146,20 +147,14 @@ class ComplianceRetriever:
             # -------------------------------------------------
 
             if not chunk_id:
-                logger.warning(
-                    "Skipping retrieved match without chunk_id."
-                )
-                continue
+                raise RetrievalError("Retrieved policy match has no chunk ID.")
 
             # -------------------------------------------------
             # Validate text
             # -------------------------------------------------
 
             if not text.strip():
-                logger.warning(
-                    f"Skipping empty retrieved chunk: {chunk_id}"
-                )
-                continue
+                raise RetrievalError("Retrieved policy match has no evidence text.")
 
             # -------------------------------------------------
             # Create normalized evidence object
@@ -203,34 +198,9 @@ class ComplianceRetriever:
         dictionary-like objects or model objects.
         """
 
-        if response is None:
-            return []
-
-        # -----------------------------------------------------
-        # Dictionary-style response
-        # -----------------------------------------------------
-
-        if isinstance(response, dict):
-
-            matches = response.get(
-                "matches",
-                [],
-            )
-
-            return [
-                ComplianceRetriever._to_dict(match)
-                for match in matches
-            ]
-
-        # -----------------------------------------------------
-        # Pinecone SDK response object
-        # -----------------------------------------------------
-
-        matches = getattr(
-            response,
-            "matches",
-            [],
-        )
+        matches = response.get("matches") if isinstance(response, dict) else getattr(response, "matches", None)
+        if not isinstance(matches, (list, tuple)):
+            raise RetrievalError("Policy search did not return a valid list of matches.")
 
         return [
             ComplianceRetriever._to_dict(match)
