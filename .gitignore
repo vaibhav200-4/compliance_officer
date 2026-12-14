@@ -1,7 +1,74 @@
-.venv
+
+# Python cache
 __pycache__/
 *.py[cod]
+*$py.class
 .pytest_cache/
-data/uploads/*
-!data/uploads/.gitkeep
+.mypy_cache/
+.ruff_cache/
+
+# Virtual environments
+.venv/
+venv/
+env/
+
+# Environment variables and secrets
 .env
+.env.*
+!.env.example
+
+# Application logs
+logs/
+*.log
+
+# Local runtime data, uploads, and diagnostic inputs
+/Data/
+/data/
+
+# Historical runtime outputs and prototype policy inputs
+**/uploads/
+/report/output/
+/sample_report/output/
+/dataa/SampleInput_CompanyPolicy.pdf
+/dataa/gdpr_chunks_embedded.json
+/dataa/article_embeddings1.npy
+/sample_chunking/SampleInput.pdf
+/sample_chunking/data/SampleInput_CompanyPolicy.pdf
+/sample_chunking/data/article_embeddings.npy
+/sample_chunking/chunks.json
+/sample_chunking/policy_chunks_embedded_gemini.json
+
+# Private key material
+*.pem
+*.key
+*.p12
+*.pfx
+
+# Temporary files
+*.tmp
+*.temp
+.cache/
+temp/
+
+# Testing and coverage
+.coverage
+htmlcov/
+coverage.xml
+
+# Build artifacts
+build/
+dist/
+*.egg-info/
+
+# IDE configurations
+.vscode/
+.idea/
+
+# Frontend
+node_modules/
+/frontend/dist/
+.streamlit/secrets.toml
+
+# Operating system files
+.DS_Store
+Thumbs.db

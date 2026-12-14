@@ -1,1 +1,0 @@
-"""OpenRouter client integration."""

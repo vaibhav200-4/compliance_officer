@@ -1,13 +1,30 @@
 #app/ingestion/loader.py
 from pathlib import Path
+from importlib.util import find_spec
+from time import perf_counter
 
 from langchain_core.documents import Document
 
 from app.core.logger import get_logger
-from app.ingestion.extractors.mistral_extractor import MistralExtractor
-from app.ingestion.extractors.text_extractor import TextExtractor
 
 logger = get_logger()
+SUPPORTED_SUFFIXES = frozenset({".pdf", ".docx", ".pptx", ".csv", ".xlsx", ".txt", ".md"})
+FORMAT_DEPENDENCIES = {
+    ".docx": {"docx": "python-docx"}, ".pptx": {"pptx": "python-pptx"},
+    ".pdf": {"pypdfium2": "pypdfium2", "PIL": "pillow"},
+    ".csv": {"pandas": "pandas", "tabulate": "tabulate"},
+    ".xlsx": {"pandas": "pandas", "openpyxl": "openpyxl", "tabulate": "tabulate"},
+}
+
+
+class ExtractionError(ValueError):
+    """An actionable extraction failure safe to return to the uploader."""
+
+
+def check_dependencies(suffix: str) -> None:
+    missing = [package for module, package in FORMAT_DEPENDENCIES.get(suffix, {}).items() if find_spec(module) is None]
+    if missing:
+        raise ExtractionError(f"{suffix.upper()} extraction requires {', '.join(missing)}. Install the missing packages in the backend virtual environment.")
 
 
 class DocumentLoader:
@@ -17,7 +34,7 @@ class DocumentLoader:
     Supported Formats
     -----------------
     OCR:
-        PDF, PNG, JPG, JPEG, TIFF, BMP, WEBP
+        PDF
 
     Office:
         DOCX, PPTX
@@ -30,31 +47,7 @@ class DocumentLoader:
     """
 
     def __init__(self):
-        mistral = MistralExtractor()
-        text = TextExtractor()
-
-        self._extractors = {
-            # OCR
-            ".pdf": mistral,
-            ".png": mistral,
-            ".jpg": mistral,
-            ".jpeg": mistral,
-            ".tiff": mistral,
-            ".bmp": mistral,
-            ".webp": mistral,
-
-            # Office
-            ".docx": None,
-            ".pptx": None,
-
-            # Tabular
-            ".csv": None,
-            ".xlsx": None,
-
-            # Text
-            ".txt": text,
-            ".md": text,
-        }
+        self._extractors = {}
 
     def load(self, file_path: str | Path) -> list[Document]:
         """
@@ -67,10 +60,11 @@ class DocumentLoader:
 
         suffix = file_path.suffix.lower()
 
+        check_dependencies(suffix)
         extractor = self._get_extractor(suffix)
 
         if extractor is None:
-            supported = ", ".join(sorted(self._extractors.keys()))
+            supported = ", ".join(sorted(SUPPORTED_SUFFIXES))
             raise ValueError(
                 f"Unsupported file type '{suffix}'. "
                 f"Supported formats: {supported}"
@@ -81,7 +75,22 @@ class DocumentLoader:
             f"{extractor.__class__.__name__}"
         )
 
-        documents = extractor.extract(file_path)
+        started = perf_counter()
+        try:
+            documents = extractor.extract(file_path)
+        except ExtractionError:
+            raise
+        except UnicodeError as exc:
+            raise ExtractionError("The text file could not be decoded. Save it as UTF-8 or UTF-16 with a byte-order mark.") from exc
+        except ModuleNotFoundError as exc:
+            raise ExtractionError(f"The {suffix.upper()} extractor could not load a dependency. Check the packages installed in the backend virtual environment.") from exc
+        except Exception as exc:
+            raise ExtractionError(f"Could not read the {suffix.upper()} document. Check that it is valid and not password-protected.") from exc
+        documents = [doc for doc in documents if any(char.isalnum() for char in doc.page_content)]
+        if not documents:
+            raise ExtractionError("The document contains no readable text.")
+        logger.info("extraction_complete documents={} characters={} seconds={:.3f}",
+                    len(documents), sum(len(doc.page_content) for doc in documents), perf_counter() - started)
 
         logger.success(
             f"Loaded {len(documents)} document(s) from "
@@ -92,14 +101,22 @@ class DocumentLoader:
 
     def _get_extractor(self, suffix: str):
         """Load optional extractors only when their file type is requested."""
-        if suffix not in self._extractors:
+        if suffix not in SUPPORTED_SUFFIXES:
             return None
 
-        extractor = self._extractors[suffix]
+        extractor = self._extractors.get(suffix)
         if extractor is not None:
             return extractor
 
-        if suffix in {".docx", ".pptx"}:
+        if suffix == ".pdf":
+            from app.ingestion.extractors.pdf_extractor import PDFExtractor
+
+            extractor = PDFExtractor()
+        elif suffix in {".txt", ".md"}:
+            from app.ingestion.extractors.text_extractor import TextExtractor
+
+            extractor = TextExtractor()
+        elif suffix in {".docx", ".pptx"}:
             from app.ingestion.extractors.office_extractor import OfficeExtractor
 
             extractor = OfficeExtractor()

@@ -1,11 +1,14 @@
 #app/ingestion/pipeline.py
 from pathlib import Path
+from functools import cached_property
 from uuid import uuid4
+from time import perf_counter
+from collections.abc import Callable
 
 from app.core.logger import get_logger
 from app.ingestion.loader import DocumentLoader
 from app.ingestion.splitter import DocumentSplitter
-from app.vectorstore.pinecone import COMPANY_POLICY_NAMESPACE, PineconeManager
+from app.integrations.pinecone import COMPANY_POLICY_NAMESPACE, PineconeManager
 
 logger = get_logger()
 
@@ -15,11 +18,16 @@ class IngestionPipeline:
     def __init__(self):
         self.loader = DocumentLoader()
         self.splitter = DocumentSplitter()
-        self.vector_store = PineconeManager()
+
+    @cached_property
+    def vector_store(self) -> PineconeManager:
+        return PineconeManager()
 
     def ingest(
         self,
         file_paths: str | Path | list[str | Path],
+        *,
+        on_extracted: Callable[[], None] | None = None,
     ):
 
         if not isinstance(file_paths, list):
@@ -66,15 +74,19 @@ class IngestionPipeline:
                 f"to '{file_path.name}'"
             )
 
+        if on_extracted:
+            on_extracted()
         chunks = self.splitter.split(all_documents)
 
         if not chunks:
             raise ValueError("No non-empty chunks were created; nothing was indexed.")
 
+        started = perf_counter()
         ids = self.vector_store.add_documents(
             chunks,
             namespace=COMPANY_POLICY_NAMESPACE,
         )
+        logger.info("indexing_complete chunks={} seconds={:.3f}", len(ids), perf_counter() - started)
 
         logger.success(
             f"Ingestion completed. "

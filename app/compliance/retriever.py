@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from threading import Lock
 from typing import Any
 
+from app.core.exceptions import RetrievalError
 from app.core.logger import get_logger
-from app.vectorstore.pinecone import (
+from app.integrations.pinecone import (
     COMPANY_POLICY_NAMESPACE,
     PineconeManager,
 )
@@ -41,34 +43,30 @@ class ComplianceRetriever:
     def __init__(
         self,
         vector_store: PineconeManager | None = None,
-        *,
-        document_id: str | None = None,
     ) -> None:
 
-        self.vector_store = vector_store or PineconeManager()
-
-        # When set, every retrieval is scoped to this document's chunks
-        # only, via a Pinecone metadata filter. This prevents chunks
-        # from a previously-ingested policy (same namespace) from
-        # leaking into the current analysis run.
-        self.document_id = document_id
+        self._vector_store = vector_store
+        self._store_lock = Lock()
 
         logger.success(
             "Compliance retriever initialized."
-            + (f" (scoped to document_id={self.document_id})" if self.document_id else "")
         )
 
-    def _build_filter(self) -> dict | None:
-        if not self.document_id:
-            return None
-        return {"document_id": {"$eq": self.document_id}}
+    @property
+    def vector_store(self) -> PineconeManager:
+        with self._store_lock:
+            if self._vector_store is None:
+                self._vector_store = PineconeManager()
+            return self._vector_store
 
     def retrieve(
         self,
         query: str,
         *,
+        document_id: str | None = None,
         top_k: int = 5,
         min_score: float | None = None,
+        query_vector: list[float] | None = None,
     ) -> list[RetrievedEvidence]:
         """
         Retrieve relevant company-policy chunks for a query.
@@ -109,12 +107,11 @@ class ComplianceRetriever:
         # Query Pinecone
         # -----------------------------------------------------
 
-        response = self.vector_store.similarity_search(
-            query=query,
-            namespace=COMPANY_POLICY_NAMESPACE,
-            top_k=top_k,
-            filter=self._build_filter(),
-        )
+        options = {"namespace": COMPANY_POLICY_NAMESPACE, "document_id": document_id, "top_k": top_k}
+        if query_vector is None:
+            response = self.vector_store.similarity_search(query=query, **options)
+        else:
+            response = self.vector_store.similarity_search_by_vector(query_vector, **options)
 
         # -----------------------------------------------------
         # Extract matches
@@ -142,6 +139,8 @@ class ComplianceRetriever:
                 continue
 
             metadata = match.get("metadata") or {}
+            if document_id is not None and metadata.get("document_id") != document_id:
+                raise RetrievalError("A result had metadata for a different policy document.")
 
             chunk_id = str(
                 match.get("id")
@@ -159,20 +158,14 @@ class ComplianceRetriever:
             # -------------------------------------------------
 
             if not chunk_id:
-                logger.warning(
-                    "Skipping retrieved match without chunk_id."
-                )
-                continue
+                raise RetrievalError("Retrieved policy match has no chunk ID.")
 
             # -------------------------------------------------
             # Validate text
             # -------------------------------------------------
 
             if not text.strip():
-                logger.warning(
-                    f"Skipping empty retrieved chunk: {chunk_id}"
-                )
-                continue
+                raise RetrievalError("Retrieved policy match has no evidence text.")
 
             # -------------------------------------------------
             # Create normalized evidence object
@@ -216,34 +209,9 @@ class ComplianceRetriever:
         dictionary-like objects or model objects.
         """
 
-        if response is None:
-            return []
-
-        # -----------------------------------------------------
-        # Dictionary-style response
-        # -----------------------------------------------------
-
-        if isinstance(response, dict):
-
-            matches = response.get(
-                "matches",
-                [],
-            )
-
-            return [
-                ComplianceRetriever._to_dict(match)
-                for match in matches
-            ]
-
-        # -----------------------------------------------------
-        # Pinecone SDK response object
-        # -----------------------------------------------------
-
-        matches = getattr(
-            response,
-            "matches",
-            [],
-        )
+        matches = response.get("matches") if isinstance(response, dict) else getattr(response, "matches", None)
+        if not isinstance(matches, (list, tuple)):
+            raise RetrievalError("Policy search did not return a valid list of matches.")
 
         return [
             ComplianceRetriever._to_dict(match)

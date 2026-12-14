@@ -1,10 +1,14 @@
 from __future__ import annotations
 
 import json
+import math
+from hashlib import sha256
+from threading import Lock
 from pathlib import Path
 from typing import Any
 
 from app.compliance.gdpr_kb import (
+    DEFAULT_KB_PATH,
     GDPRKnowledgeBase,
 )
 
@@ -12,10 +16,12 @@ from app.compliance.group_retriever import (
     ComplianceGroupRetriever,
 )
 
-from app.ingestion.embedder import (
+from app.integrations.google_embeddings import (
     Embedder,
 )
 
+from app.core.config import get_settings
+from app.core.artifacts import atomic_write_text
 from app.core.logger import (
     get_logger,
 )
@@ -29,21 +35,6 @@ PROJECT_ROOT = Path(
 ).resolve().parents[2]
 
 
-DEFAULT_KB_PATH = (
-    PROJECT_ROOT
-    / "Data"
-    / "new_json_gdpr.json"
-)
-
-
-DEFAULT_CACHE_PATH = (
-    PROJECT_ROOT
-    / "Data"
-    / "gdpr"
-    / "gdpr_group_embeddings.json"
-)
-
-
 class GDPRGroupEmbeddingCache:
 
     CACHE_VERSION = 2
@@ -52,7 +43,7 @@ class GDPRGroupEmbeddingCache:
         self,
         knowledge_base: GDPRKnowledgeBase | None = None,
         embedder: Embedder | None = None,
-        cache_path: str | Path = DEFAULT_CACHE_PATH,
+        cache_path: str | Path | None = None,
     ) -> None:
 
         self.knowledge_base = (
@@ -73,8 +64,9 @@ class GDPRGroupEmbeddingCache:
             )
         )
 
-        self.cache_path = Path(
-            cache_path
+        self.cache_path = (
+            Path(cache_path) if cache_path is not None
+            else get_settings().runtime_dir / "gdpr" / "gdpr_group_embeddings.json"
         )
 
         if not self.cache_path.is_absolute():
@@ -541,3 +533,45 @@ if __name__ == "__main__":
         )
 
     print("\nSUCCESS")
+
+
+class RegulatoryQueryCache:
+    """Content-addressed query vectors. No document evidence is cached."""
+
+    _locks = [Lock() for _ in range(32)]
+
+    def __init__(self, kb_path, root, model, dimension):
+        self.root = root
+        self.model = model
+        self.dimension = dimension
+        self.kb_digest = sha256(Path(kb_path).read_bytes()).hexdigest()
+
+    def get_or_embed(self, query, embed):
+        key = sha256(json.dumps({
+            "version": 1, "kb": self.kb_digest, "query": query,
+            "embedding_model": self.model, "dimension": self.dimension,
+            "embedding_task": "default",
+        }, sort_keys=True).encode("utf-8")).hexdigest()
+        path = self.root / f"{key}.json"
+        with self._locks[int(key[:2], 16) % len(self._locks)]:
+            try:
+                cached = json.loads(path.read_text(encoding="utf-8"))
+                if self._valid(cached):
+                    return cached
+            except (OSError, ValueError):
+                pass
+            vector = embed(query)
+            if not self._valid(vector):
+                raise ValueError("Query embedding dimensions or values do not match configuration.")
+            try:
+                self.root.mkdir(parents=True, exist_ok=True)
+                atomic_write_text(path, json.dumps(vector, allow_nan=False))
+            except OSError:
+                logger.warning("Query embedding cache is unavailable; using the computed vector.")
+            return vector
+
+    def _valid(self, vector):
+        return (
+            isinstance(vector, list) and len(vector) == self.dimension
+            and all(isinstance(value, (int, float)) and math.isfinite(value) for value in vector)
+        )

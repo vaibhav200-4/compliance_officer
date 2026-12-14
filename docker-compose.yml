@@ -1,1 +1,39 @@
-services: {}
+services:
+  backend:
+    build:
+      context: .
+    env_file:
+      - path: ${COMPLIANCE_ENV_FILE:-.env}
+        required: false
+    environment:
+      RUNTIME_DIR: /app/Data
+      LOG_DIR: /app/logs
+    ports:
+      - "127.0.0.1:${COMPLIANCE_API_PORT:-8000}:8000"
+    volumes:
+      - runtime:/app/Data
+      - logs:/app/logs
+    healthcheck:
+      test: ["CMD", "python", "-c", "from urllib.request import urlopen; urlopen('http://127.0.0.1:8000/api/health', timeout=3).close()"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+
+  frontend:
+    build:
+      context: ./frontend
+    depends_on:
+      backend:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:${COMPLIANCE_WEB_PORT:-8080}:80"
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1/api/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+
+volumes:
+  runtime:
+  logs:

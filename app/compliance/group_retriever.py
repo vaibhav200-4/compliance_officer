@@ -17,8 +17,10 @@ from app.compliance.retriever import (
 )
 
 from app.core.logger import get_logger
+from app.core.exceptions import RetrievalError
+from app.core.config import get_settings
 
-from app.vectorstore.pinecone import (
+from app.integrations.pinecone import (
     COMPANY_POLICY_NAMESPACE,
 )
 
@@ -63,6 +65,7 @@ class GroupEvidence:
     query: str
     evidence: tuple[RetrievedEvidence, ...]
     retrieval_duration: float = 0.0
+    document_id: str | None = None
 
     @property
     def evidence_count(self) -> int:
@@ -80,8 +83,6 @@ class ComplianceGroupRetriever:
         knowledge_base: GDPRKnowledgeBase | None = None,
         retriever: ComplianceRetriever | None = None,
         embedding_cache: "GDPRGroupEmbeddingCache | None" = None,
-        *,
-        document_id: str | None = None,
     ) -> None:
 
         self.knowledge_base = (
@@ -89,19 +90,23 @@ class ComplianceGroupRetriever:
             or GDPRKnowledgeBase()
         )
 
-        # If a retriever wasn't explicitly injected, build one scoped
-        # to document_id so this analysis run only ever sees chunks
-        # from the policy that was just ingested for it.
         self.retriever = (
             retriever
-            or ComplianceRetriever(document_id=document_id)
+            or ComplianceRetriever()
         )
-
-        self.document_id = document_id
 
         self.embedding_cache = (
             embedding_cache
         )
+        self.query_cache = None
+        settings = get_settings()
+        if settings.RAG_QUERY_CACHE:
+            from app.compliance.gdpr_embeddings import RegulatoryQueryCache
+
+            self.query_cache = RegulatoryQueryCache(
+                self.knowledge_base.json_path, settings.runtime_dir / "query_embeddings",
+                settings.EMBEDDING_MODEL, settings.EMBEDDING_DIMENSION,
+            )
 
         # Guards lazy construction of self.embedding_cache in
         # _get_embedding_cache(). Without this, two threads
@@ -112,7 +117,6 @@ class ComplianceGroupRetriever:
 
         logger.success(
             "ComplianceGroupRetriever initialized."
-            + (f" (scoped to document_id={self.document_id})" if self.document_id else "")
         )
 
     # ============================================================
@@ -262,6 +266,7 @@ class ComplianceGroupRetriever:
         article_number: int,
         group_id: str,
         *,
+        document_id: str | None = None,
         top_k: int = 5,
         min_score: float | None = None,
     ) -> GroupEvidence:
@@ -283,10 +288,15 @@ class ComplianceGroupRetriever:
 
         import time
         t0 = time.perf_counter()
+        vector = None
+        if self.query_cache is not None:
+            vector = self.query_cache.get_or_embed(query, self.retriever.vector_store.embedder.embed_query)
         evidence = self.retriever.retrieve(
             query=query,
+            document_id=document_id,
             top_k=top_k,
             min_score=min_score,
+            query_vector=vector,
         )
         duration = time.perf_counter() - t0
 
@@ -298,6 +308,7 @@ class ComplianceGroupRetriever:
                 evidence
             ),
             retrieval_duration=duration,
+            document_id=document_id,
         )
 
     # ============================================================
@@ -308,6 +319,7 @@ class ComplianceGroupRetriever:
         self,
         article_number: int,
         *,
+        document_id: str | None = None,
         top_k: int = 5,
         min_score: float | None = None,
     ) -> list[GroupEvidence]:
@@ -323,6 +335,7 @@ class ComplianceGroupRetriever:
             result = self.retrieve_group(
                 article_number=article_number,
                 group_id=group.group_id,
+                document_id=document_id,
                 top_k=top_k,
                 min_score=min_score,
             )
@@ -348,6 +361,7 @@ class ComplianceGroupRetriever:
         article_number: int,
         group_id: str,
         *,
+        document_id: str | None = None,
         top_k: int = 5,
         min_score: float | None = None,
     ) -> GroupEvidence:
@@ -373,8 +387,8 @@ class ComplianceGroupRetriever:
             .similarity_search_by_vector(
                 vector,
                 namespace=COMPANY_POLICY_NAMESPACE,
+                document_id=document_id,
                 top_k=top_k,
-                filter=self.retriever._build_filter(),
             )
         )
 
@@ -405,6 +419,9 @@ class ComplianceGroupRetriever:
                 match.get("metadata")
                 or {}
             )
+
+            if document_id is not None and metadata.get("document_id") != document_id:
+                raise RetrievalError("A result had metadata for a different policy document.")
 
             chunk_id = str(
                 match.get("id")
@@ -448,6 +465,7 @@ class ComplianceGroupRetriever:
             evidence=tuple(
                 evidence[:top_k]
             ),
+            document_id=document_id,
         )
 
     # ============================================================

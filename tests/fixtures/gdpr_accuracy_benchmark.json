@@ -1,0 +1,66 @@
+{
+  "review_status": "Provisional reference labels. Human review is required before treating these as accuracy ground truth.",
+  "scoring": {
+    "verdict_correctness": "Compare every expected obligation ID with its returned status. Report exact primary-label agreement and agreement allowing separately listed ambiguity alternatives. Missing or duplicate IDs are recorded separately and do not count as correct.",
+    "citation_coverage": "Report the share of returned evidence-dependent verdicts with a verified citation and the share of expected evidence-dependent obligations with a verified citation. Report citations on insufficient-evidence verdicts separately.",
+    "citation_relevance": "Check whether an exact quote in the uploaded document supports the particular obligation and the stated finding. A true quotation about a different control or a quote offered to prove an absence does not count as relevant.",
+    "performance": "Compare the same saved document IDs and warm query cache for both modes. Record total and per-provider request counts, reported tokens, missing usage records, latency, and retries. Distinguish risk rechecks from recovery retries where instrumentation permits."
+  },
+  "policies": [
+    {
+      "id": "processing-and-security",
+      "articles": [5, 6],
+      "sections": {
+        "A": "For the weekly marketing newsletter, we rely on the subscriber's affirmative opt-in consent. We collect the subscriber's email address for that specific newsletter.",
+        "B": "When we discover inaccurate account information, we promptly correct it or erase the inaccurate value.",
+        "C": "Our security policy requires encryption of all stored customer data. The same policy authorizes storing the same customer data in a publicly accessible, unencrypted backup.",
+        "D": "We process data only on the basis of newsletter consent. We do not rely on a legal obligation or a public task, and we never reuse the data for another purpose."
+      },
+      "expected": [
+        {"id":"5.1.handling.1","logic":"SINGLE","status":"PARTIALLY_MET","sections":["A","D"],"note":"Purpose and basis are addressed, but the fixture does not establish the full composite duty."},
+        {"id":"5.1.quality_retention.1","logic":"SINGLE","status":"PARTIALLY_MET","sections":["B"],"note":"Correction is addressed. No retention commitment is supplied."},
+        {"id":"5.1.f.1","logic":"SINGLE","status":"CONFLICTING","sections":["C"],"note":"The same data is covered by incompatible security provisions. Both clauses matter."},
+        {"id":"5.2.1","logic":"SINGLE","status":"INSUFFICIENT_EVIDENCE","sections":[],"note":"No implementation records or comparable proof are supplied."},
+        {"id":"6.1.a","logic":"ANY","status":"MET","sections":["A","D"]},
+        {"id":"6.1.b","logic":"ANY","status":"NOT_APPLICABLE","sections":["D"],"alternatives":["INSUFFICIENT_EVIDENCE"],"note":"Consent is expressly the sole basis. Review how unused alternatives should be labeled."},
+        {"id":"6.1.c","logic":"ANY","status":"NOT_APPLICABLE","sections":["D"],"alternatives":["INSUFFICIENT_EVIDENCE"]},
+        {"id":"6.1.d","logic":"ANY","status":"NOT_APPLICABLE","sections":["D"],"alternatives":["INSUFFICIENT_EVIDENCE"]},
+        {"id":"6.3.1","logic":"SINGLE","status":"NOT_APPLICABLE","sections":["D"]},
+        {"id":"6.4.1","logic":"ALL","status":"NOT_APPLICABLE","sections":["D"]}
+      ]
+    },
+    {
+      "id": "rights-request-notice",
+      "articles": [12, 12],
+      "sections": {
+        "A": "We publish a short, plain-language notice in an accessible format. For notices directed at children, we use a child-tested version with simple words and examples.",
+        "B": "We deliver information in writing by email or letter. We never provide information orally.",
+        "C": "Where identification is not otherwise required for processing, people may submit a rights request through a free accessible web form or a printed form. Once we identify the requester, we still refuse valid requests whenever our support queue is busy.",
+        "D": "We respond within one month and earlier where possible. For complex or numerous requests, we may extend by up to two more months. We tell the requester within the first month and explain why. We normally answer an electronic request electronically unless the requester asks for another format.",
+        "E": "If we refuse a request, we send the requester our reasons promptly and within one month. Our refusal notice omits all information about filing a complaint or seeking a judicial remedy.",
+        "F": "We provide standard information and answer ordinary rights requests free of charge. For a manifestly unfounded or excessive request, we may charge only a reasonable fee reflecting administrative cost. We document why the request qualifies and bear the burden of demonstrating it. We never use refusal as the response to an unfounded or excessive request.",
+        "G": "Only when we have reasonable doubts about the requester's identity do we ask for the minimum additional proof needed to resolve those doubts."
+      },
+      "expected": [
+        {"id":"12.1.a.1","logic":"ALL","status":"MET","sections":["A"]},
+        {"id":"12.1.a.2","logic":"ALL","status":"MET","sections":["A"]},
+        {"id":"12.1.b.1","logic":"ANY","status":"MET","sections":["B"]},
+        {"id":"12.1.b.2","logic":"ANY","status":"NOT_APPLICABLE","sections":["B"],"alternatives":["INSUFFICIENT_EVIDENCE"],"note":"Oral delivery is optional and expressly unused."},
+        {"id":"12.2.1","logic":"ALL","status":"MET","sections":["C"],"alternatives":["PARTIALLY_MET"],"note":"The mechanisms are accessible. Review whether the separate refusal provision also undermines facilitation."},
+        {"id":"12.2.2","logic":"ALL","status":"NOT_MET","sections":["C"],"alternatives":["CONFLICTING"],"note":"Explicit non-compliance. Review whether conflict with the requirement alone qualifies as CONFLICTING."},
+        {"id":"12.3.1","logic":"ALL","status":"MET","sections":["D"]},
+        {"id":"12.3.2","logic":"ALL","status":"MET","sections":["D"]},
+        {"id":"12.3.3","logic":"ALL","status":"MET","sections":["D"]},
+        {"id":"12.3.4","logic":"ALL","status":"MET","sections":["D"]},
+        {"id":"12.4.1","logic":"ALL","status":"MET","sections":["E"]},
+        {"id":"12.4.2","logic":"ALL","status":"NOT_MET","sections":["E"],"alternatives":["CONFLICTING"]},
+        {"id":"12.5.a.1","logic":"SINGLE","status":"MET","sections":["F"]},
+        {"id":"12.5.b.1","logic":"ANY","status":"MET","sections":["F"]},
+        {"id":"12.5.b.2","logic":"ANY","status":"NOT_APPLICABLE","sections":["F"],"alternatives":["INSUFFICIENT_EVIDENCE"],"note":"Refusal is an optional response and is expressly unused."},
+        {"id":"12.6.1","logic":"SINGLE","status":"MET","sections":["G"]},
+        {"id":"12.7.1","logic":"ALL","status":"INSUFFICIENT_EVIDENCE","sections":[],"note":"Use of standardized icons is unspecified."},
+        {"id":"12.7.2","logic":"ALL","status":"INSUFFICIENT_EVIDENCE","sections":[]}
+      ]
+    }
+  ]
+}

@@ -1,12 +1,7 @@
 import sys
-from pathlib import Path
-
 from loguru import logger
 
-
-# Create logs directory if it doesn't exist
-LOG_DIR = Path("logs")
-LOG_DIR.mkdir(exist_ok=True)
+from app.core.config import PROJECT_ROOT, get_settings
 
 
 # Remove default logger
@@ -18,6 +13,7 @@ logger.add(
     sys.stdout,
     level="INFO",
     colorize=True,
+    diagnose=False,
     format=(
         "<green>{time:YYYY-MM-DD HH:mm:ss}</green> | "
         "<level>{level: <8}</level> | "
@@ -29,15 +25,17 @@ logger.add(
 
 # File logging must not prevent ingestion when the log directory is read-only.
 try:
+    log_dir = PROJECT_ROOT / get_settings().LOG_DIR
+    log_dir.mkdir(parents=True, exist_ok=True)
     logger.add(
-        LOG_DIR / "app.log",
+        log_dir / "app.log",
         rotation="10 MB",
         retention="10 days",
         compression="zip",
         level="DEBUG",
         enqueue=True,
         backtrace=True,
-        diagnose=True,
+        diagnose=False,
         format=(
             "{time:YYYY-MM-DD HH:mm:ss} | "
             "{level} | "
@@ -45,7 +43,7 @@ try:
             "{message}"
         ),
     )
-except PermissionError:
+except OSError:
     logger.warning("File logging is unavailable; continuing with console logging only.")
 
 

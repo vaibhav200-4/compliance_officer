@@ -2,7 +2,7 @@
 from langchain_core.documents import Document
 from langchain_text_splitters import RecursiveCharacterTextSplitter
 
-from app.core.config import settings
+from app.core.config import get_settings
 from app.core.logger import get_logger
 
 logger = get_logger()
@@ -14,6 +14,7 @@ class DocumentSplitter:
     """
 
     def __init__(self) -> None:
+        settings = get_settings()
         if settings.CHUNK_OVERLAP >= settings.CHUNK_SIZE:
             raise ValueError(
                 "CHUNK_OVERLAP must be smaller than CHUNK_SIZE."
