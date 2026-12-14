@@ -7,10 +7,9 @@ class TextExtractor:
 
     def extract(self, file_path: Path):
 
-        text = file_path.read_text(
-            encoding="utf-8",
-            errors="ignore",
-        )
+        raw = file_path.read_bytes()
+        encoding = "utf-16" if raw.startswith((b"\xff\xfe", b"\xfe\xff")) else "utf-8-sig"
+        text = raw.decode(encoding)
 
         return [
             Document(

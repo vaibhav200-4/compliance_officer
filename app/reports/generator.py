@@ -6,6 +6,7 @@ import os
 import time
 from datetime import datetime
 from pathlib import Path
+from xml.sax.saxutils import escape
 from typing import Any
 
 from reportlab.lib import colors
@@ -22,6 +23,7 @@ from reportlab.platypus import (
     TableStyle,
 )
 
+from app.core.config import get_settings
 from app.core.logger import get_logger
 
 logger = get_logger()
@@ -50,8 +52,8 @@ class ComplianceReportGenerator:
     and visual standard of OutputReport_GDPRCompliance.
     """
 
-    def __init__(self, output_dir: str | Path = "Data/reports") -> None:
-        self.output_dir = Path(output_dir)
+    def __init__(self, output_dir: str | Path | None = None) -> None:
+        self.output_dir = Path(output_dir) if output_dir is not None else get_settings().runtime_dir / "reports"
         self.output_dir.mkdir(parents=True, exist_ok=True)
 
     def generate_pdf_report(
@@ -151,20 +153,20 @@ class ComplianceReportGenerator:
         # PAGE 1: COVER & EXECUTIVE COMPLIANCE DASHBOARD
         # =========================================================================
         story.append(Paragraph("GDPR READINESS ASSESSMENT", subtitle_style))
-        story.append(Paragraph(f"Compliance Audit: {company_name}", title_style))
+        story.append(Paragraph(f"Compliance Audit: {escape(company_name)}", title_style))
         story.append(HRFlowable(width="100%", thickness=2, color=colors.HexColor("#0EA5E9"), spaceAfter=15))
 
         # Metadata Block Table
         meta_data = [
             [
                 Paragraph("<b>Company:</b>", body_style),
-                Paragraph(company_name, body_style),
+                Paragraph(escape(company_name), body_style),
                 Paragraph("<b>Audit Standard:</b>", body_style),
                 Paragraph("EU GDPR (Regulation 2016/679)", body_style),
             ],
             [
                 Paragraph("<b>Policy Document:</b>", body_style),
-                Paragraph(policy_name, body_style),
+                Paragraph(escape(policy_name), body_style),
                 Paragraph("<b>Audit Date:</b>", body_style),
                 Paragraph(datetime.now().strftime("%B %d, %Y"), body_style),
             ],
@@ -191,8 +193,14 @@ class ComplianceReportGenerator:
         # Score & Status Metrics Grid
         story.append(Paragraph("Overall Compliance Summary", section_heading))
 
-        score_text = f"<font size=26 color='{summary['score_color']}'><b>{summary['overall_score']:.1f}%</b></font><br/><font size=8 color='#64748B'>Compliance Score</font>"
-        
+        score = summary["overall_score"]
+        score_value = "Unavailable" if score is None else f"{score:.1f}%"
+        score_label = "Provisional Score" if summary["score_provisional"] else "Compliance Score"
+        score_text = (
+            f"<font size=20 color='{summary['score_color']}'><b>{score_value}</b></font>"
+            f"<br/><font size=8 color='#64748B'>{score_label}</font>"
+        )
+
         metrics_data = [
             [
                 Paragraph(score_text, ParagraphStyle("ScoreCell", parent=body_style, alignment=1)),
@@ -224,19 +232,17 @@ class ComplianceReportGenerator:
         exec_summary_text = (
             f"This GDPR Compliance Audit evaluated <b>{summary['total_groups']} requirement groups</b> "
             f"spanning <b>{summary['total_obligations']} sub-obligations</b> across the General Data Protection Regulation. "
-            f"The assessment determined an overall compliance posture of <b>{summary['overall_score']:.1f}%</b> "
-            f"with a designated risk classification of <b>{summary['risk_level']}</b>.<br/><br/>"
+            f"{score_label} <b>{score_value}</b>. "
+            f"Risk classification <b>{summary['risk_level']}</b>.<br/><br/>"
             f"<b>Key Audit Findings:</b><br/>"
             f"• <b>Fully Satisfied:</b> {summary['counts']['MET']} requirement groups clearly demonstrated compliance.<br/>"
             f"• <b>Partial Gaps:</b> {summary['counts']['PARTIALLY_MET']} requirement groups exhibit partial policy coverage requiring formal procedural additions.<br/>"
             f"• <b>Non-Compliant / Unaddressed:</b> {summary['counts']['NOT_MET']} requirement groups lacked mandatory policy disclosures or operational commitments.<br/>"
             f"• <b>Conflicting Directives:</b> {summary['counts']['CONFLICTING']} groups contain policy language directly contradicting GDPR standards."
         )
-        if analysis_data.get("failed_articles"):
-            exec_summary_text += (
-                "<br/><br/>Some articles could not be fully assessed. "
-                "The score covers evaluated groups only, excluding technical failures."
-            )
+        canonical = analysis_data.get("final_report")
+        if canonical and canonical.get("executive_summary"):
+            exec_summary_text = escape(canonical["executive_summary"])
         story.append(Paragraph(exec_summary_text, body_style))
         story.append(PageBreak())
 
@@ -304,6 +310,14 @@ class ComplianceReportGenerator:
         story.append(Paragraph("Granular sub-obligation verdicts grounded in retrieved policy evidence.", body_style))
         story.append(Spacer(1, 10))
 
+        for article in (canonical or {}).get("article_results", {}).values():
+            if not article.get("groups"):
+                role = article.get("assessment_role", "REQUIREMENTS").replace("_", " ").capitalize()
+                detail = article.get("contextual_reason") or "No recorded requirement groups."
+                story.append(Paragraph(
+                    f"<b>Article {article['article_number']} | {escape(role)}</b> {escape(detail)}", body_style
+                ))
+
         for grp in summary["all_groups"]:
             status_color = self._get_status_color(grp["status"])
             conf_val = grp.get("confidence", 1.0)
@@ -316,9 +330,11 @@ class ComplianceReportGenerator:
             story.append(Paragraph(grp_header, ParagraphStyle("GrpHead", parent=body_style, fontSize=11, leading=14)))
 
             if grp.get("gap"):
-                story.append(Paragraph(f"<b>Identified Gap / Finding:</b> {grp['gap']}", body_style))
+                story.append(Paragraph(f"<b>Identified Gap / Finding:</b> {escape(grp['gap'])}", body_style))
             if grp["status"] == "FAILED":
                 story.append(Paragraph("A technical failure prevented assessment of this group.", body_style))
+            if grp.get("review_required"):
+                story.append(Paragraph("Human review required for this finding.", body_style))
 
             story.append(Spacer(1, 4))
 
@@ -337,9 +353,10 @@ class ComplianceReportGenerator:
 
                 evidence_text = ""
                 for ev in ob.get("evidence", []):
-                    evidence_text += f"<br/><i>Quote ({ev.get('chunk_id','')}):</i> \"{ev.get('quote','')}\""
+                    location = ev.get("section") or (f"Page {ev['page']}" if ev.get("page") else ev.get("chunk_id", ""))
+                    evidence_text += f"<br/><i>Quote ({escape(location)}):</i> \"{escape(ev.get('quote',''))}\""
 
-                reason_html = f"<b>Analysis:</b> {ob.get('reason','')}{evidence_text}"
+                reason_html = f"<b>Analysis:</b> {escape(ob.get('reason',''))}{evidence_text}"
 
                 ob_table_data.append([
                     Paragraph(f"<b>{ob.get('obligation_id','')}</b>", body_style),
@@ -392,7 +409,7 @@ class ComplianceReportGenerator:
                     Paragraph(prio_html, body_style),
                     Paragraph(f"Article {grp['article_number']}", body_style),
                     Paragraph(grp["group_id"], body_style),
-                    Paragraph(action_desc, body_style),
+                    Paragraph(escape(action_desc), body_style),
                 ])
 
         if priority_count == 0:
@@ -558,7 +575,21 @@ class ComplianceReportGenerator:
             risk_level = "LOW RISK"
             risk_color = "#10B981"
 
-        if overall_score >= 80.0:
+        canonical = analysis_data.get("final_report")
+        if canonical is not None:
+            overall_score = canonical["overall_score"]
+            risk_level = canonical["risk_level"]
+            counts = canonical["statistics"]
+            total_groups = canonical.get("total_groups", total_groups)
+            total_obligations = canonical.get("total_obligations", total_obligations)
+            risk_color = {
+                "CRITICAL RISK": "#DC2626", "HIGH RISK": "#EF4444",
+                "MEDIUM RISK": "#F59E0B", "LOW RISK": "#10B981",
+            }.get(risk_level, "#64748B")
+
+        if overall_score is None:
+            score_color = "#64748B"
+        elif overall_score >= 80.0:
             score_color = "#10B981"
         elif overall_score >= 50.0:
             score_color = "#F59E0B"
@@ -571,7 +602,8 @@ class ComplianceReportGenerator:
             "total_groups": total_groups,
             "total_obligations": total_obligations,
             "counts": counts,
-            "overall_score": round(overall_score, 1),
+            "overall_score": None if overall_score is None else round(overall_score, 1),
+            "score_provisional": True,
             "score_color": score_color,
             "risk_level": risk_level,
             "risk_color": risk_color,

@@ -5,12 +5,13 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-
-PROJECT_ROOT = Path(__file__).resolve().parents[2]
+from app.core.config import PROJECT_ROOT
 
 DEFAULT_KB_PATH = (
     PROJECT_ROOT
-    / "Data"
+    / "app"
+    / "resources"
+    / "regulations"
     / "new_json_gdpr.json"
 )
 
@@ -424,6 +425,14 @@ class GDPRKnowledgeBase:
 
     def article_count(self) -> int:
         return len(self._articles)
+
+    def validate_article_range(self, start: int, end: int | None) -> tuple[int, int]:
+        end = max(self._articles) if end is None else end
+        if start < 1 or start > end or end > max(self._articles):
+            raise ValueError(f"Choose an article range with 1 <= start <= end <= {max(self._articles)}.")
+        if any(number not in self._articles for number in range(start, end + 1)):
+            raise ValueError("The requested range includes articles missing from the knowledge base.")
+        return start, end
 
     def group_count(self) -> int:
 

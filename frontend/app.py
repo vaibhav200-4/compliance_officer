@@ -184,15 +184,7 @@ if st.session_state.result_data:
             st_val = grp.get("status", "INSUFFICIENT_EVIDENCE")
             counts[st_val] = counts.get(st_val, 0) + 1
 
-    total_grps = len(all_groups)
-    applicable_groups = total_grps - counts.get("FAILED", 0) - counts.get("NOT_APPLICABLE", 0)
-    fallback_score = (
-        (counts.get("MET", 0) + counts.get("PARTIALLY_MET", 0) * 0.5) / applicable_groups * 100.0
-        if applicable_groups > 0 else 0.0
-    )
-    score = res.get("overall_score", fallback_score)
-    if job_outcome and job_outcome["status"] == "FAILED":
-        score = None
+    score = res.get("overall_score")
 
     risk_level = res.get("risk_level") or (
         "NOT ASSESSED" if score is None else
@@ -205,7 +197,10 @@ if st.session_state.result_data:
 
     # Score Metrics Row
     m1, m2, m3, m4, m5, m6 = st.columns(6)
-    m1.metric("Compliance Score", "Unavailable" if score is None else f"{float(score):.1f}%")
+    m1.metric("Provisional Score", "Unavailable" if score is None else f"{float(score):.1f}%")
+    if res.get("assessment_coverage") is not None:
+        st.caption(f"Assessment coverage {res['assessment_coverage']:.1f}% across obligations. "
+                   f"{res['score_eligible_obligations']} obligations contributed to the score.")
     m2.metric("Fully Met", counts.get("MET", 0))
     m3.metric("Partially Met", counts.get("PARTIALLY_MET", 0))
     m4.metric("Not Met", counts.get("NOT_MET", 0))
@@ -258,6 +253,8 @@ if st.session_state.result_data:
             st.write(f"**Condition Logic:** `{grp.get('condition_logic','')}` | **Confidence:** `{grp.get('confidence', 0.0)*100:.0f}%`")
             if grp.get("reason"):
                 st.write(f"**Summary:** {grp['reason']}")
+            if grp.get("review_required"):
+                st.warning(grp.get("review_reason") or "Human review required for this finding.")
             if grp.get("gap"):
                 st.warning(f"**Identified Gap:** {grp['gap']}")
 

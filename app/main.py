@@ -2,7 +2,8 @@
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
-from app.api.main import api_router
+from app.api.routes import policy
+from app.api.workspace import router as workspace_router
 
 app = FastAPI(
     title="GDPR Compliance Analyzer API",
@@ -26,4 +27,5 @@ async def health_check():
         "service": "GDPR Compliance Analyzer",
     }
 
-app.include_router(api_router, prefix="/api")
+app.include_router(policy.router, prefix="/api", tags=["Compliance Analysis"])
+app.include_router(workspace_router, prefix="/api")

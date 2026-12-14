@@ -15,7 +15,10 @@ class TabularExtractor:
             df = pd.read_csv(file_path)
 
         else:
-            df = pd.read_excel(file_path)
+            sheets = pd.read_excel(file_path, sheet_name=None)
+            return [Document(page_content=frame.to_markdown(index=False),
+                             metadata={"source": file_path.name, "section": name})
+                    for name, frame in sheets.items() if not frame.empty]
 
         text = df.to_markdown(index=False)
 

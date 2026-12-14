@@ -17,8 +17,10 @@ from app.compliance.retriever import (
 )
 
 from app.core.logger import get_logger
+from app.core.exceptions import RetrievalError
+from app.core.config import get_settings
 
-from app.vectorstore.pinecone import (
+from app.integrations.pinecone import (
     COMPANY_POLICY_NAMESPACE,
 )
 
@@ -63,6 +65,7 @@ class GroupEvidence:
     query: str
     evidence: tuple[RetrievedEvidence, ...]
     retrieval_duration: float = 0.0
+    document_id: str | None = None
 
     @property
     def evidence_count(self) -> int:
@@ -95,6 +98,15 @@ class ComplianceGroupRetriever:
         self.embedding_cache = (
             embedding_cache
         )
+        self.query_cache = None
+        settings = get_settings()
+        if settings.RAG_QUERY_CACHE:
+            from app.compliance.gdpr_embeddings import RegulatoryQueryCache
+
+            self.query_cache = RegulatoryQueryCache(
+                self.knowledge_base.json_path, settings.runtime_dir / "query_embeddings",
+                settings.EMBEDDING_MODEL, settings.EMBEDDING_DIMENSION,
+            )
 
         # Guards lazy construction of self.embedding_cache in
         # _get_embedding_cache(). Without this, two threads
@@ -276,11 +288,15 @@ class ComplianceGroupRetriever:
 
         import time
         t0 = time.perf_counter()
+        vector = None
+        if self.query_cache is not None:
+            vector = self.query_cache.get_or_embed(query, self.retriever.vector_store.embedder.embed_query)
         evidence = self.retriever.retrieve(
             query=query,
             document_id=document_id,
             top_k=top_k,
             min_score=min_score,
+            query_vector=vector,
         )
         duration = time.perf_counter() - t0
 
@@ -292,6 +308,7 @@ class ComplianceGroupRetriever:
                 evidence
             ),
             retrieval_duration=duration,
+            document_id=document_id,
         )
 
     # ============================================================
@@ -403,6 +420,9 @@ class ComplianceGroupRetriever:
                 or {}
             )
 
+            if document_id is not None and metadata.get("document_id") != document_id:
+                raise RetrievalError("A result had metadata for a different policy document.")
+
             chunk_id = str(
                 match.get("id")
                 or metadata.get(
@@ -445,6 +465,7 @@ class ComplianceGroupRetriever:
             evidence=tuple(
                 evidence[:top_k]
             ),
+            document_id=document_id,
         )
 
     # ============================================================

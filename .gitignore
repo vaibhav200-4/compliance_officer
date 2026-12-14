@@ -21,13 +21,9 @@ env/
 logs/
 *.log
 
-# User uploaded documents
-/Data/uploads/*
-!/Data/uploads/.gitkeep
-
-# Generated analysis and reports
-/Data/analysis_results/
-/Data/reports/
+# Local runtime data, uploads, and diagnostic inputs
+/Data/
+/data/
 
 # Temporary files
 *.tmp
@@ -51,6 +47,7 @@ dist/
 
 # Frontend
 node_modules/
+/frontend/dist/
 .streamlit/secrets.toml
 
 # Operating system files
