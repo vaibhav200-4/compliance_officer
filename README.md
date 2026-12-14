@@ -19,7 +19,7 @@
 
 | Build and run | Design and evaluation |
 | --- | --- |
-| [Quick start](#quick-start) | [Problem and scope](#problem-and-scope) |
+| [Quick start](#quick-start) ? [Docker](#docker) | [Problem and scope](#problem-and-scope) |
 | [Configuration](#configuration) | [Architecture](#architecture) |
 | [API](#api) | [Technology stack](#technology-stack) |
 | [Repository layout](#repository-layout) | [Benchmark](#benchmark) |
@@ -202,7 +202,7 @@ git clone https://github.com/vaibhav200-4/compliance_officer.git
 cd compliance_officer
 python -m venv .venv
 .venv/Scripts/python.exe -m pip install -r requirements.txt
-Copy-Item .env.example .env
+if (-not (Test-Path -LiteralPath .env)) { Copy-Item .env.example .env }
 npm --prefix frontend ci
 ```
 
@@ -231,7 +231,32 @@ Run `.venv/Scripts/python.exe -m streamlit run frontend/app.py` while FastAPI is
 
 </details>
 
-Docker and Compose files are placeholders. This repository currently supports the local setup above.
+## Docker
+
+Use Docker with Compose v2.24 or later. From the repository root:
+
+```powershell
+if (-not (Test-Path -LiteralPath .env)) { Copy-Item .env.example .env }
+docker compose config --quiet
+docker compose up --build --wait
+```
+
+The dashboard is available at
+[localhost:8080](http://localhost:8080) and the API documentation at [localhost:8000/docs](http://localhost:8000/docs).
+Both ports bind to loopback by default. The React build is served by Nginx, which also forwards
+`/api/` to FastAPI. Compose accepts an optional root `.env` for backend runtime settings. Credentials
+are only needed for live assessments. Neither image copies that file. [Compose environment file reference](https://docs.docker.com/compose/how-tos/environment-variables/set-environment-variables/)
+
+The `runtime` named volume persists uploads, query caches, checkpoints, and reports. The `logs`
+volume persists backend logs. Compose sets their container paths independently of the source-tree
+settings. `docker compose down` stops the services and retains both volumes. The volumes may
+contain policy text and should be treated as private.
+
+```powershell
+docker compose ps
+curl.exe http://127.0.0.1:8080/api/health
+docker compose down
+```
 
 ## Configuration
 
@@ -250,6 +275,8 @@ Backend settings load from the repository-root `.env`. The example contains empt
 | `ANALYSIS_WORKERS`, `RAG_BATCH_SIZE`, `RAG_QUERY_CACHE`, `RAG_RECHECK_HIGH_RISK` | Worker, batching, embedding cache and review settings |
 | `CHUNK_SIZE`, `CHUNK_OVERLAP`, `MAX_UPLOAD_BYTES`, `PDF_VISION_MAX_PAGES` | Input and extraction limits |
 | `RUNTIME_DIR`, `LOG_DIR` | Local runtime data and log locations |
+| `COMPLIANCE_ENV_FILE` | Optional Compose backend environment file override, defaulting to `.env` |
+| `COMPLIANCE_API_PORT`, `COMPLIANCE_WEB_PORT` | Docker Compose host ports, defaulting to 8000 and 8080 |
 | `COMPLIANCE_BACKEND_URL` | Override the Vite proxy target from the frontend environment |
 
 ## API
@@ -315,4 +342,4 @@ Hybrid remains experimental because it did not increase obligation-level coverag
 - **Semantic verification.** Exact text and consistent evidence roles cannot prove that the policy entails the model's conclusion. Prioritize independently reviewed evidence-to-verdict evaluation.
 - **Coverage and uncertainty.** Missing evidence, technical errors, and genuine non-applicability have distinct meanings. Provisional scores apply to score-eligible observations and must be read with coverage.
 - **Retrieval evaluation.** Expand the labeled corpus before changing the default vector retrieval strategy.
-- **Operational hardening.** Authentication, tenant authorization, retention controls, and container deployment remain future work.
+- **Operational hardening.** Authentication, tenant authorization, and retention controls remain future work.

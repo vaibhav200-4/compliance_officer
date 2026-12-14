@@ -25,6 +25,25 @@ logs/
 /Data/
 /data/
 
+# Historical runtime outputs and prototype policy inputs
+**/uploads/
+/report/output/
+/sample_report/output/
+/dataa/SampleInput_CompanyPolicy.pdf
+/dataa/gdpr_chunks_embedded.json
+/dataa/article_embeddings1.npy
+/sample_chunking/SampleInput.pdf
+/sample_chunking/data/SampleInput_CompanyPolicy.pdf
+/sample_chunking/data/article_embeddings.npy
+/sample_chunking/chunks.json
+/sample_chunking/policy_chunks_embedded_gemini.json
+
+# Private key material
+*.pem
+*.key
+*.p12
+*.pfx
+
 # Temporary files
 *.tmp
 *.temp
